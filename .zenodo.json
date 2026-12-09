@@ -5,8 +5,8 @@
       "type": "ProjectMember"
     }
   ],
-  "title": "VVMex v1.0.0: GPU-capable refactoring of the Vector Vorticity cloud-resolving Model",
-  "version": "1.0.0",
+  "title": "VVMex v1.0.1: GPU-capable refactoring of the Vector Vorticity cloud-resolving Model",
+  "version": "1.0.1",
   "access_right": "open",
   "license": "Apache-2.0",
   "upload_type": "software",
