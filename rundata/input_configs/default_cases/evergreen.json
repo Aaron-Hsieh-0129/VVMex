@@ -60,14 +60,17 @@
         "__data_transport": "ucx (it will choose automatically), RDMA (for machines with infinite band), WAN (using network), and empty (for single node auto design by ADIOS2) ",
         "output_filename_prefix": "vvm_output",
         "fields_to_output": [
-            "thbar", "pibar", "rhobar", "rhobar_up", "topo",
+            "thbar", "pibar", "rhobar", "rhobar_up",
             "u", "v", "w", "th", "xi", "eta", "zeta",
             "qv", "qc", "qr", "qi",
-            "sw_heating", "lw_heating", "swdn", "lwdn", "lwup", 
+            "sw_heating", "lw_heating", "swdn", "lwdn", "lwup",
+            "swup_toa", "swdn_toa", "lwup_toa", "lwdn_toa",
+            "swup_sfc", "swdn_sfc", "lwup_sfc", "lwdn_sfc",            
             "precip_liq_surf_mass", "precip_ice_surf_mass",
-            "Tg", "sfc_flux_th", "sfc_flux_qv", "le", "hfx",
-            "sm1", "sm2", "sm3", "sm4",
-            "sl1", "sl2", "sl3", "sl4"
+            "Tg", "sfc_flux_th", "sfc_flux_qv", "sfc_flux_u", "sfc_flux_v", "le", "hfx",
+            "st1", "st2", "st3", "st4", "gfx", "topo",
+            "slc1", "slc2", "slc3", "slc4", "sfemis", "zorl",
+            "chx", "cmx", "albedo"
         ],
         "output_grid": {
             "x_start": 0,
@@ -96,10 +99,10 @@
             "random_perturbation": {
                 "enable": true,
                 "time_s": 10,
-                "amplitude": 0.5,
+                "amplitude": 0.002,
                 "z_start_m": 0,
                 "z_end_m": 200,
-                "random_seed": 1129
+                "random_seed": 6952
             },
             "lateral_boundary_nudging": {
                 "enable": false,
@@ -314,7 +317,7 @@
         },
         "rrtmgp": {
             "enable_rrtmgp": true,
-            "column_chunk_size": 4096,
+            "column_chunk_size": 8192,
             "__column_chunk_size": "This should be modified according to domain and rank and the larger the faster (costs more memory).",
             "rad_frequency_s": 120,
             "active_gases": ["h2o", "co2", "o3", "n2o", "co", "ch4", "o2", "n2"],

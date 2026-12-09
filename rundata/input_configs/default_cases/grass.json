@@ -51,7 +51,7 @@
         }
     },
     "output": {
-        "output_dir": "./output/grass",
+        "output_dir": "./output/grass_ensem6_smallperturb",
         "engine": "SST",
         "__engine": "HDF5 (synchronous), SST (asynchronous)",
         "queue_limit": 20,
@@ -99,10 +99,10 @@
             "random_perturbation": {
                 "enable": true,
                 "time_s": 10,
-                "amplitude": 0.5,
+                "amplitude": 0.002,
                 "z_start_m": 0,
                 "z_end_m": 200,
-                "random_seed": 1129
+                "random_seed": 6952
             },
             "lateral_boundary_nudging": {
                 "enable": false,

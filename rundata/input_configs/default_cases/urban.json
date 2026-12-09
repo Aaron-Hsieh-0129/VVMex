@@ -99,10 +99,11 @@
             "random_perturbation": {
                 "enable": true,
                 "time_s": 10,
-                "amplitude": 0.5,
+                "amplitude": 0.002,
                 "z_start_m": 0,
                 "z_end_m": 200,
-                "random_seed": 1129
+                "random_seed": 6952
+
             },
             "lateral_boundary_nudging": {
                 "enable": false,
@@ -317,7 +318,7 @@
         },
         "rrtmgp": {
             "enable_rrtmgp": true,
-            "column_chunk_size": 4096,
+            "column_chunk_size": 8192,
             "__column_chunk_size": "This should be modified according to domain and rank and the larger the faster (costs more memory).",
             "rad_frequency_s": 120,
             "active_gases": ["h2o", "co2", "o3", "n2o", "co", "ch4", "o2", "n2"],

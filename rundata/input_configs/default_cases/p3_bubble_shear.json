@@ -51,7 +51,7 @@
         }
     },
     "output": {
-        "output_dir": "./output/p3_bubble_shear",
+        "output_dir": "./output/p3_bubble_shear_diag_savebefore_latestcoef",
         "engine": "SST",
         "__engine": "HDF5 (synchronous), SST (asynchronous)",
         "queue_limit": 20,
@@ -73,6 +73,8 @@
             "chx", "cmx", "albedo", "th_m_diag", "qv_m_diag", 
             "qv_after_p3", "qc_after_p3", "qr_after_p3", "qi_after_p3", "nc_after_p3",
             "ni_after_p3", "nr_after_p3", "qm_after_p3", "bm_after_p3", "th_after_p3",
+            "qv_before_p3", "qc_before_p3", "qr_before_p3", "qi_before_p3", "nc_before_p3",
+            "ni_before_p3", "nr_before_p3", "qm_before_p3", "bm_before_p3", "th_before_p3",
             "p3_liq_ice_exchange", "p3_vap_liq_exchange", "p3_vap_ice_exchange", "p3_qr2qv_evap",
             "p3_qi2qv_sublim", "p3_qc2qr_accret", "p3_qc2qr_autoconv", "p3_qv2qi_vapdep",
             "p3_qc2qi_berg", "p3_qc2qr_ice_shed", "p3_qc2qi_collect", "p3_qr2qi_collect",
