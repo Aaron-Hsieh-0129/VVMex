@@ -195,6 +195,7 @@ def setup_environment(preset_name):
         # wrappers and the individual dependency prefixes from it. The configured
         # tree's CMakeCache holds what the binary was actually linked against, so
         # it wins over the preset wherever both have an entry.
+        preset_nccl_library = cache_vars.get("NCCL_LIBRARY", "")
         configured = _read_cmake_cache(binary_dir_raw.replace("${sourceDir}", vvm_root))
         if configured:
             cache_vars.update({k: v for k, v in configured.items() if v})
@@ -278,6 +279,14 @@ def setup_environment(preset_name):
             if not raw:
                 continue
             _append_lib_dirs(lib_dirs, key, str(raw))
+
+        if gpu_enabled:
+            # The preset can point to a relocated NCCL installation while the
+            # already-built binary's cache still names the old path.
+            for library in (cache_vars.get("NCCL_LIBRARY", ""), preset_nccl_library):
+                if library and os.path.isfile(library):
+                    append_unique(lib_dirs, os.path.dirname(library))
+                    break
 
         if lib_dirs:
             extra_ld = ":".join(lib_dirs)
