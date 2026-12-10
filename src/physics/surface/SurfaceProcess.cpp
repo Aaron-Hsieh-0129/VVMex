@@ -32,6 +32,15 @@ SurfaceProcess::register_restart_fields(Core::State& state) {
     const int ny = grid_.get_local_total_points_y();
     const int nx = grid_.get_local_total_points_x();
 
+    // Spatial input and explicit restart fields are loaded before initialize().
+    if (!state.has_field("sea_land_ice_mask")) {
+        state.add_field<2>("sea_land_ice_mask",
+            {ny, nx},
+            Core::FieldMetadata{Core::GridStaggering::Surface,
+                "Mask",
+                "sea-land-ice surface classification"});
+    }
+
     // These four fluxes are held and reused between calls to
     // compute_coefficients().  Therefore they must survive restart.
     if (!state.has_field("sfc_flux_th")) {
@@ -166,14 +175,6 @@ SurfaceProcess::initialize(Core::State& state) {
         state.add_field<2>("molen",
             {ny, nx},
             Core::FieldMetadata{Core::GridStaggering::Surface, "m", "Monin-Obukhov length"});
-    }
-
-    if (!state.has_field("sea_land_ice_mask")) {
-        state.add_field<2>("sea_land_ice_mask",
-            {ny, nx},
-            Core::FieldMetadata{Core::GridStaggering::Surface,
-                "Mask",
-                "sea-land-ice surface classification"});
     }
 
     mode_ = config_.get_value<std::string>("physics.surface_process.ocean_scheme", "none");
