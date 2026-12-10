@@ -101,6 +101,10 @@ public:
 
     void compute_coefficients(Core::State& state, VVM::Real dt);
 
+    // Uniform Km/Kh ceiling for the opt-in RLL explicit-diffusion limiter.
+    // Requires initialize(); returns infinity when the limiter is disabled.
+    VVM::Real diffusivity_cap(VVM::Real dt) const;
+
     template <size_t Dim>
     void calculate_tendencies(
         Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency);
@@ -169,6 +173,11 @@ private:
     VVM::Real vk_;
 
     TerrainMasks masks_;
+
+    bool coefficient_cap_enabled_ = false;
+    VVM::Real coefficient_cap_safety_factor_ = real(0.8);
+    VVM::Real unit_diffusion_rate_bound_ = real(0.0);
+    void initialize_coefficient_cap(Core::State& state);
 
     // Immutable operators live on the device. Diffusion kernels capture
     // their handles instead of six complete staggered geometry objects.
