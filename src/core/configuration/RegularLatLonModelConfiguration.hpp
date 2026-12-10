@@ -58,9 +58,12 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
         (h.topology.q2 == HorizontalEdgeTopology::Periodic &&
             (!is_rll_mountain(config) || !h.geometry.regular_lat_lon.periodic_latitude)) ||
         h.n_halo_cells < 2 || h.nx < 8 || h.ny < 4 || v.nz < 3 ||
-        !v.uses_uniform_analytic_coordinate()) {
+        !(v.uses_uniform_analytic_coordinate() ||
+            (is_rll_profile_atmosphere(config) && is_rll_spatial_terrain(config) &&
+                v.uses_default_stretching()))) {
         throw std::runtime_error("Full-model RLL requires a supported barotropic jet or mountain "
-                                 "configuration with uniform levels and periodic longitude.");
+                                 "configuration with uniform levels or a profile-backed spatial "
+                                 "mountain with default stretching, and periodic longitude.");
     }
     if (h.topology.q2 == HorizontalEdgeTopology::Periodic &&
         (!config.get_value<bool>("initial_conditions.rll_mountain.zonal_flow", false) ||
@@ -127,9 +130,15 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
         const double base =
             config.get_value<double>("dynamics.forcings.sponge_layer.sponge_layer_base", -1.);
         const double timescale =
-            config.get_value<double>("dynamics.forcings.sponge_layer.inv_CRAD", -1.);
-        if (!std::isfinite(base) || base <= v.dz || base >= (v.nz - 1.5) * v.dz ||
-            !std::isfinite(timescale) || timescale <= 0.) {
+            config.get_value<double>("dynamics.forcings.sponge_layer.inv_CRAD", 60.);
+        const double base_timescale =
+            config.get_value<double>("dynamics.forcings.sponge_layer.base_timescale_s", 1800.);
+        // Stretched-grid physical bounds are checked against initialized heights
+        // by SpongeLayer; nz * dz is a computational-coordinate height.
+        if (!std::isfinite(base) || base <= v.dz ||
+            (v.uses_uniform_analytic_coordinate() && base >= (v.nz - 1.5) * v.dz) ||
+            !std::isfinite(timescale) || timescale <= 0. ||
+            !std::isfinite(base_timescale) || base_timescale <= 0.) {
             throw std::runtime_error(
                 "RLL sponge requires a positive timescale and a base inside the atmosphere.");
         }
