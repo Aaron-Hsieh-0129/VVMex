@@ -592,6 +592,7 @@ template <typename ScalarT, typename DeviceT> struct Functions {
       const uview_1d<Spack> &qm_incld, const uview_1d<Spack> &bm, const uview_1d<Spack> &bm_incld,
       const uview_1d<Spack> &qi_tend, const uview_1d<Spack> &ni_tend,
       const view_ice_table &ice_table_vals, Scalar &precip_ice_surf,
+      const uview_1d<Spack> &precip_ice_flux,
       const P3Runtime &runtime_options);
 
 #ifdef SCREAM_P3_SMALL_KERNELS
@@ -605,6 +606,7 @@ template <typename ScalarT, typename DeviceT> struct Functions {
       const uview_2d<Spack> &qm_incld, const uview_2d<Spack> &bm, const uview_2d<Spack> &bm_incld,
       const uview_2d<Spack> &qi_tend, const uview_2d<Spack> &ni_tend,
       const view_ice_table &ice_table_vals, const uview_1d<Scalar> &precip_ice_surf,
+      const uview_2d<Spack> &precip_ice_flux,
       const uview_1d<bool> &is_nucleat_possible, const uview_1d<bool> &is_hydromet_present,
       const P3Runtime &runtime_options);
 #endif

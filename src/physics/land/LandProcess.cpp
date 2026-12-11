@@ -1,4 +1,5 @@
 #include "physics/land/LandProcess.hpp"
+#include <Kokkos_Array.hpp>
 #include <cmath>
 
 #if defined(KOKKOS_ENABLE_CUDA)
@@ -120,10 +121,11 @@ void LandProcess::init() {
     const auto& pibar_v = pibar_ref_.get(state_, "pibar").get_device_data();
     const auto& topo_v = topo_ref_.get(state_, "topo").get_device_data();
     const auto& Tg = Tg_ref_.get(state_, "Tg").get_device_data();
-    auto& st1_v = st1_ref_.get(state_, "st1").get_mutable_device_data();
-    auto& st2_v = st2_ref_.get(state_, "st2").get_mutable_device_data();
-    auto& st3_v = st3_ref_.get(state_, "st3").get_mutable_device_data();
-    auto& st4_v = st4_ref_.get(state_, "st4").get_mutable_device_data();
+    const Kokkos::Array<Core::Field<2>::ViewType, 4> soil_temperature{
+        st1_ref_.get(state_, "st1").get_mutable_device_data(),
+        st2_ref_.get(state_, "st2").get_mutable_device_data(),
+        st3_ref_.get(state_, "st3").get_mutable_device_data(),
+        st4_ref_.get(state_, "st4").get_mutable_device_data()};
     const auto& sm1_v = sm1_ref_.get(state_, "sm1").get_device_data();
     const auto& sm2_v = sm2_ref_.get(state_, "sm2").get_device_data();
     const auto& sm3_v = sm3_ref_.get(state_, "sm3").get_device_data();
@@ -169,15 +171,14 @@ void LandProcess::init() {
             m_slc(i, 2, j) = sl3_v(vj, vi);
             m_slc(i, 3, j) = sl4_v(vj, vi);
 
-            // Initializer has already selected atmospheric or NetCDF Tg.
-            // Use that same temperature for every soil layer.
-            for(int k=0; k<m_nsoil; ++k) {
-                m_stc(i, k, j) = Tg(vj, vi);
+            // Unread temperature fields start at zero, so use Tg for those layers.
+            for (int k = 0; k < m_nsoil; ++k) {
+                auto& temperature = soil_temperature[k](vj, vi);
+                if (temperature == real(0.0)) {
+                    temperature = Tg(vj, vi);
+                }
+                m_stc(i, k, j) = temperature;
             }
-            st1_v(vj, vi) = Tg(vj, vi);
-            st2_v(vj, vi) = Tg(vj, vi);
-            st3_v(vj, vi) = Tg(vj, vi);
-            st4_v(vj, vi) = Tg(vj, vi);
         }
     );
     prepare_static_data();

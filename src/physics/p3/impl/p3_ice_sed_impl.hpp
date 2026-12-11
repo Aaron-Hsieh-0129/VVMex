@@ -87,6 +87,7 @@ void Functions<S,D>
   const uview_1d<Spack>& ni_tend,
   const view_ice_table& ice_table_vals,
   Scalar& precip_ice_surf,
+  const uview_1d<Spack>& precip_ice_flux,
   const P3Runtime& runtime_options)
 {
   // Get temporary workspaces needed for the ice-sed calculation
@@ -175,7 +176,18 @@ void Functions<S,D>
       }, Kokkos::Max<Scalar>(Co_max));
       team.team_barrier();
 
+      const Scalar dt_before = dt_left;
       generalized_sedimentation<4>(rho, inv_rho, inv_dz, team, nk, k_qxtop, k_qxbot, kbot, kdir, Co_max, dt_left, prt_accum, fluxes_ptr, vs_ptr, qnr_ptr);
+
+      // Store each lower-face flux at the index of its source layer for VVM.
+      const Scalar substep_weight = (dt_before - dt_left) * inv_dt;
+      Kokkos::parallel_for(
+        Kokkos::TeamVectorRange(team, kmax-kmin+1), [&] (int pk_) {
+          const int pk = kmin + pk_;
+          const auto levels = ekat::range<IntSmallPack>(pk*Spack::n);
+          const auto active = levels >= kmin_scalar && levels <= kmax_scalar;
+          precip_ice_flux(pk).set(active, precip_ice_flux(pk) + flux_qit(pk) * substep_weight);
+        });
 
       //Update _incld values with end-of-step cell-ave values
       //No prob w/ div by cld_frac_i because set to min of 1e-4 in interface.
