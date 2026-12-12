@@ -3,6 +3,7 @@
 #include "core/boundary/BoundaryConditionManager.hpp"
 #include "core/boundary/HorizontalBoundaryStencils.hpp"
 #include "core/haloexchange/HaloExchanger.hpp"
+#include "dynamics/spatial_schemes/GeneralizedTakacs.hpp"
 
 namespace VVM {
 namespace Dynamics {
@@ -126,8 +127,18 @@ AdvectionTerm::compute_tendency_impl(Core::State& state,
     const int num_i = nx - 2 * h;
     const int league_size = num_j * num_i;
 
+    using GeometryKind = Core::Geometry::GeometryKind;
+    using Variant = MeanWindState::Variant;
+    auto variant = mean_wind_variant_;
+    // Like Cartesian Takacs, RLL Takacs uses the diagnosed winds. Its terrain
+    // mask is applied to the inputs of the boundary-vorticity diagnosis.
+    const bool rll_takacs = geometry_kind == GeometryKind::RegularLatLon &&
+                            dynamic_cast<const GeneralizedTakacs*>(scheme_.get()) != nullptr;
+    if (variant == Variant::Scalar && geometry_kind != GeometryKind::Cartesian && !rll_takacs) {
+        variant = Variant::MaskedScalar;
+    }
     const bool mean_winds_ready =
-        mean_wind_state_ && mean_wind_state_->holds(mean_wind_variant_, state.get_step());
+        mean_wind_state_ && mean_wind_state_->holds(variant, state.get_step());
 
     if (mean_winds_ready) {
         // Reuse current scratch variant.
@@ -233,7 +244,7 @@ AdvectionTerm::compute_tendency_impl(Core::State& state,
                 });
             });
     }
-    else if (geometry_kind != Core::Geometry::GeometryKind::Cartesian) {
+    else if (variant == Variant::MaskedScalar) {
         const auto mu = state.get_field<3>("ITYPEU").get_device_data();
         const auto mv = state.get_field<3>("ITYPEV").get_device_data();
         const auto mw = state.get_field<3>("ITYPEW").get_device_data();
@@ -263,8 +274,7 @@ AdvectionTerm::compute_tendency_impl(Core::State& state,
             });
     }
     else {
-        // Cartesian exact scalar path. Because u_con/v_con are identical to
-        // physical Cartesian components, preserve the existing arithmetic.
+        // Use the diagnosed mass flux at each native face.
         Kokkos::parallel_for("calculate_mean_wind_scalar_team",
             TeamPolicy(league_size, Kokkos::AUTO),
             KOKKOS_LAMBDA(const MemberType& team) {
@@ -310,7 +320,7 @@ AdvectionTerm::compute_tendency_impl(Core::State& state,
         }
 
         if (mean_wind_state_) {
-            mean_wind_state_->set(mean_wind_variant_, state.get_step());
+            mean_wind_state_->set(variant, state.get_step());
         }
     }
 

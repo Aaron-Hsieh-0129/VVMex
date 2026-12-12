@@ -13,21 +13,19 @@
 namespace VVM {
 namespace Dynamics {
 
-// Scalar advections within a step share identical density-weighted
-// transport fields.
+// Advections within a step can reuse density-weighted transport fields with
+// the same staggering and terrain treatment.
 class MeanWindState {
 public:
-    enum class Variant { None, Xi, Eta, Zeta, Scalar };
+    enum class Variant { None, Xi, Eta, Zeta, Scalar, MaskedScalar };
 
     bool
     holds(Variant variant, size_t step) const {
-
         return variant_ != Variant::None && variant_ == variant && step_ == step;
     }
 
     void
     set(Variant variant, size_t step) {
-
         variant_ = variant;
         step_ = step;
     }
