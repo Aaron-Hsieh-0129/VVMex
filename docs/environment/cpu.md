@@ -8,6 +8,12 @@ NVHPC is still required because VVMex links `libnvcpumath` and the Noah land
 model uses `nvfortran`. The SDK supplies compilers only in this configuration;
 a pure GCC/gfortran build is not currently supported.
 
+The [reference H100 installation](index.md#reference-gpu-stack) provides CUDA
+Kokkos. The `gaia-ntu-cpu` preset expects a separate OpenMP installation under
+`/data/Aaron/libs_VVMex_269` and a separate ADIOS2 prefix. Those paths are
+absent on the reference GPU host. Use the standalone CPU recipe below and
+point a CPU preset at its installation.
+
 ## Build map
 
 Build the components in numbered order. Later libraries depend on earlier ones:
