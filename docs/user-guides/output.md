@@ -54,6 +54,7 @@ cost and workflow, never on results.
 | `output_dir` | Destination directory. Created if missing. |
 | `output_filename_prefix` | Base name for files or the dataset. |
 | `output_initial_step` | Write step 0 before the first model step. Default `true`. |
+| `restart_capable` | Set to `true` to add the [required restart state](configuration.md#choosing-restart-fields) to full-domain output. Defaults to `false`. Surface runs always include `VEN2D`. |
 | `fields_to_output` | Field names to write. A name the run never registered — a disabled microphysics or radiation output, say — is skipped with a message rather than written. On HDF5 and SST a name that is neither a known optional field nor a registered one is still an error, so typos are caught. |
 | `output_grid` | Inclusive index bounds per direction; `-1` means "to the end". Halo cells are never written. |
 | `precision` | On-disk float type for field data: `native` (default), `float32`, or `float64`. See below. |
