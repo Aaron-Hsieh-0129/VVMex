@@ -378,13 +378,12 @@ pip-compile --generate-hashes --strip-extras --no-emit-index-url --no-emit-trust
 
 GitHub Actions are pinned to commit SHAs. Runner downloads are checksum-verified;
 using `--runner-version` for another release also requires its official
-`--runner-sha256`. Dependabot checks action and Python dependency updates weekly.
+`--runner-sha256`. The hosted checks run `pip-audit` against the pinned Python
+dependencies.
 
-Dependabot groups updates by ecosystem, with security updates grouped separately.
-Its PRs and bot-branch pushes skip automatic CPU/GPU model tests; hosted checks,
-including dependency-advisory checks, still run. Use **Run workflow** on the
-CPU/GPU workflow and select the bot branch when model testing is needed.
-Nightly tests continue validating the main branch.
+Dependabot PRs and bot-branch pushes skip automatic CPU/GPU model tests.
+Use **Run workflow** on the CPU/GPU workflow and select the bot branch when
+model testing is needed.
 
 Basic PR checks run on GitHub-hosted `ubuntu-latest` machines and do not use
 `ci-self-hosted`. GitHub may first require its standard fork-workflow approval;
