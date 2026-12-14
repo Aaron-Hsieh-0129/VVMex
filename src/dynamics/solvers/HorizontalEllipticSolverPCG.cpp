@@ -50,7 +50,7 @@ struct Row {
 
 struct System {
     Plane rhs, solution, direction, residual, product;
-    bool singular;
+    bool singular = false;
 };
 
 using Systems = Kokkos::Array<System, 2>;
@@ -344,14 +344,15 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
     auto& work = *pcg_;
     work.prepare_rows(free_slip);
     const int begin = z ? 0 : 1, end = t ? 2 : 1;
-    Systems systems{};
+    Systems systems;
     for (int k = begin; k < end; ++k) {
-        systems[k] = {(k == 0 ? rhs_z : rhs_t)->get_device_data(),
-            (k == 0 ? z : t)->get_mutable_device_data(),
-            (k == 0 ? scratch_at_z_ : scratch_at_t_).get_mutable_device_data(),
-            work.residual[k],
-            work.product[k],
-            !(free_slip && k == 0)};
+        auto& system = systems[k];
+        system.rhs = (k == 0 ? rhs_z : rhs_t)->get_device_data();
+        system.solution = (k == 0 ? z : t)->get_mutable_device_data();
+        system.direction = (k == 0 ? scratch_at_z_ : scratch_at_t_).get_mutable_device_data();
+        system.residual = work.residual[k];
+        system.product = work.product[k];
+        system.singular = !(free_slip && k == 0);
     }
     const auto refresh = [&]() {
         if (free_slip) {
