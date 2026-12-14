@@ -234,7 +234,7 @@ config = {
             "zeta",
             "th",
             "qv",
-            "VEN2D",
+            # The writer must checkpoint VEN2D automatically.
             "sfc_flux_u",
             "sfc_flux_v",
             "sfc_flux_th",

@@ -166,8 +166,6 @@ run_io_server(MPI_Comm io_comm, const VVM::Utils::ConfigurationManager& config) 
     const std::string output_dir = config.get_value<std::string>("output.output_dir");
     const std::string filename_prefix =
         config.get_value<std::string>("output.output_filename_prefix");
-    const std::vector<std::string> fields_to_output =
-        config.get_value<std::vector<std::string>>("output.fields_to_output");
     const VVM::Real output_interval_s = config.get_value<VVM::Real>("simulation.output_interval_s");
 
     const std::string input_stream_name = output_dir + "/" + filename_prefix;
@@ -257,6 +255,7 @@ run_io_server(MPI_Comm io_comm, const VVM::Utils::ConfigurationManager& config) 
         // not allowed to depend on.
         std::map<std::string, int64_t> int_scalars;
         std::vector<std::string> current_step_vars;
+        std::vector<std::string> field_names;
 
         adios2::StepStatus status;
         try {
@@ -294,6 +293,10 @@ run_io_server(MPI_Comm io_comm, const VVM::Utils::ConfigurationManager& config) 
 
             const adios2::Dims shape = varIn.Shape();
             current_step_vars.push_back(name);
+            // The stream includes checkpoint fields added by the compute ranks.
+            if (rank == 0 && !shape.empty() && name.rfind("coordinates/", 0) != 0) {
+                field_names.push_back(name);
+            }
 
             if (!outIO.InquireVariable<T>(name)) {
                 if (shape.empty()) {
@@ -503,7 +506,7 @@ run_io_server(MPI_Comm io_comm, const VVM::Utils::ConfigurationManager& config) 
 
         MPI_Barrier(io_comm);
         if (rank == 0) {
-            attach_sst_hdf5_field_metadata(h5_name, stream_attributes, fields_to_output);
+            attach_sst_hdf5_field_metadata(h5_name, stream_attributes, field_names);
         }
         MPI_Barrier(io_comm);
     }

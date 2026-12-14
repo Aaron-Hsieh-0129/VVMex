@@ -1,6 +1,7 @@
 #include "Bp5HistoryWriter.hpp"
 #include "Bp5CollectiveValidation.hpp"
 #include "Bp5PathPolicy.hpp"
+#include "io/RestartVariables.hpp"
 
 #include <algorithm>
 #include <array>
@@ -13,6 +14,7 @@
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 
 #include <Kokkos_Core.hpp>
@@ -62,6 +64,7 @@ Bp5HistoryWriter::Bp5HistoryWriter(const Utils::ConfigurationManager& config,
         throw std::invalid_argument("output.fields_to_output contains a duplicate field name.");
     }
 
+    field_names_ = append_restart_output_fields(config, state_, std::move(field_names_));
     validate_collective_configuration(config);
     // Check before prepare_dataset_path: a missing optional codec must never
     // remove an existing dataset selected for replacement.
@@ -448,27 +451,9 @@ Bp5HistoryWriter::define_schema() {
         output_bounds.data(),
         output_bounds.size());
 
-    fields_.reserve(field_names_.size() + 9);
+    fields_.reserve(field_names_.size());
     for (const auto& field_name : field_names_) {
         define_field(field_name);
-    }
-    {
-        // These are checkpoint internals, not user-selected history fields.
-        // Normal BP5 output stays restartable without exposing internal
-        // names in output.fields_to_output.
-        const auto add_checkpoint_field = [&](const char* name) {
-            if (std::find(field_names_.begin(), field_names_.end(), name) == field_names_.end()) {
-                define_field(std::string("restart/") + name);
-            }
-        };
-        for (const char* name : {"psi", "psinm1", "chi", "chinm1", "W3DNM1"}) {
-            add_checkpoint_field(name);
-        }
-        if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
-            for (const char* name : {"xi_con", "eta_con", "u_con", "v_con"}) {
-                add_checkpoint_field(name);
-            }
-        }
     }
 }
 
