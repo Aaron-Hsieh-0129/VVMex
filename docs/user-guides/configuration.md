@@ -801,13 +801,16 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `w_solver_method` | string | *required* | Vertical velocity solver: `tridiagonal` for the original method, `jacobi` for the 3D-parallel iteration path. |
-| `iteration` | int | *required* | Fixed iteration count for the iterative solver path. |
-| `WRXMU` | real | *required* | Relaxation/control parameter used by the wind solver. |
-| `initial_iterations` | int | *required for mapped solves* | Positive horizontal iteration count for the first wind diagnosis. |
+| `horizontal_method` | string | `"jacobi"` | Use `"jacobi"` for fixed sweeps or `"pcg"` for residual-controlled 2D Poisson solves on Cartesian and regular latitude–longitude grids. |
+| `pcg_max_iterations` | int | `4096` | Positive iteration limit for PCG at initialization and each time step. |
+| `pcg_relative_tolerance` | real | `1e-8` (double), `1e-4` (single) | Relative L2 residual tolerance for each potential. Must be strictly between zero and one. |
+| `iteration` | int | *required* | Sweep count for horizontal Jacobi and the Cartesian vertical solve. |
+| `WRXMU` | real | *required* | Relaxation parameter for horizontal Jacobi and the vertical solver. PCG uses the unshifted Poisson operator. |
+| `initial_iterations` | int | *required for mapped solves* | Positive horizontal Jacobi sweep count for the first wind diagnosis. |
 | `vertical_iterations` | int | *required for mapped solves* | Positive iteration count for the mapped vertical solve. |
 | `psi_q2_plus` | real | derived | Prescribes the upper `q2` wall streamfunction in a mapped channel. The analytic RLL initializer supplies its own wall value. |
 
-For the 1536-longitude RLL example, use `tridiagonal` and positive fixed
+For the 1536-longitude RLL example, use `tridiagonal` and positive
 iteration counts. The example's `WRXMU` is `2 / (2π / 1536)²` and depends on
 the chosen grid.
 
@@ -838,6 +841,39 @@ For a small Cartesian case use:
   }
 }
 ```
+
+#### Horizontal Poisson solver
+
+To enable diagonally preconditioned conjugate gradients (PCG), merge this
+fragment into either example above. Keep the existing vertical solver settings
+and required iteration counts.
+
+```json
+{
+  "dynamics": {
+    "solver": {
+      "horizontal_method": "pcg"
+    }
+  }
+}
+```
+
+For periodic or Neumann boundaries, PCG removes the area-weighted mean
+of the source and sets the potential's area-weighted mean to zero. In a
+free-slip latitude channel, it preserves the prescribed streamfunction
+wall values and includes their contribution in the right-hand side.
+
+PCG checks the relative L2 residual of each Jacobian-weighted system against
+`pcg_relative_tolerance`. It recomputes the residual before accepting a
+solution. If the iteration limit is reached, the error identifies the
+potential and its remaining relative residual. Increase `pcg_max_iterations`
+if the residual is still decreasing. A tolerance below the precision of the
+computed stencil can prevent convergence.
+
+On GPUs, both potentials share a face exchange and two NCCL reductions per
+iteration. A converged potential stops updating independently. The host checks
+progress every eight iterations and at the limit. Adaptive solves run outside
+the fixed-iteration CUDA graphs.
 
 ### `dynamics.forcings.sponge_layer`
 

@@ -99,7 +99,7 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
         options.horizontal.diagonal_shift < real(0.0) ||
         !options.horizontal.refresh_initial_halos) {
         throw std::invalid_argument(
-            "Generalized wind diagnostic requires positive fixed horizontal iterations, "
+            "Generalized wind diagnostic requires a positive horizontal iteration count, "
             "a nonnegative shift, and initial halo refresh.");
     }
 

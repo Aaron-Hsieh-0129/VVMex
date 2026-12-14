@@ -76,6 +76,19 @@ WindSolver::WindSolver(const Core::Grid& grid,
     }
 
     horizontal_elliptic_options_.iterations = params_.solver_iteration;
+    const auto horizontal_method =
+        config.get_value<std::string>("dynamics.solver.horizontal_method", "jacobi");
+    if (horizontal_method == "pcg") {
+        auto& options = horizontal_elliptic_options_;
+        options.method = HorizontalEllipticSolver::Method::PCG;
+        options.iterations = config.get_value<int>("dynamics.solver.pcg_max_iterations", 4096);
+        options.relative_tolerance =
+            config.get_value<double>("dynamics.solver.pcg_relative_tolerance",
+                options.relative_tolerance);
+    }
+    else if (horizontal_method != "jacobi") {
+        throw std::invalid_argument("dynamics.solver.horizontal_method must be jacobi or pcg.");
+    }
     horizontal_elliptic_options_.diagonal_shift = params_.get_value_host(params_.WRXMU);
     horizontal_elliptic_options_.refresh_initial_halos =
         bounded_q2_stencils_ != nullptr ||
@@ -498,6 +511,16 @@ WindSolver::integrate_uv_from_top() {
 // these persistent WindSolver fields and is replayed by solve_uv().
 void
 WindSolver::relax_2d_batched() {
+    // PCG checks convergence between batches, outside fixed-sweep graph capture.
+    if (horizontal_elliptic_options_.method == HorizontalEllipticSolver::Method::PCG) {
+        horizontal_elliptic_solver_.solve_at_z_and_t(rhs_psi_field_,
+            psi_out_field_,
+            rhs_chi_field_,
+            chi_out_field_,
+            horizontal_elliptic_options_);
+        return;
+    }
+
     const auto geometry_kind = grid_.geometry().kind();
 
 #if defined(ENABLE_NCCL)

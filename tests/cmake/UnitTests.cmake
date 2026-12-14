@@ -341,6 +341,20 @@ _vvm_set_test_resources(
     1
 )
 
+if(VVM_TEST_MULTIRANK)
+    foreach(_grid grid_structured_cartesian horizontal_elliptic_regular_latlon)
+        set(_test "test_horizontal_elliptic_solver_${_grid}_r2")
+        add_test(NAME ${_test}
+            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 2
+                    ${VVM_MPI_BIND_ARGS} ${MPIEXEC_PREFLAGS}
+                    ${GPU_WRAP} $<TARGET_FILE:test_horizontal_elliptic_solver>
+                    ${TEST_DIR}/configs/${_grid}.json ${MPIEXEC_POSTFLAGS}
+            WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
+        set_tests_properties(${_test} PROPERTIES LABELS "unit;multirank" TIMEOUT 300)
+        _vvm_set_test_resources(${_test} 2)
+    endforeach()
+endif()
+
 # wind reconstruction test
 vvm_add_test_executable(test_horizontal_wind_reconstruction
     LIBRARIES vvm_core Kokkos::kokkos MPI::MPI_CXX)

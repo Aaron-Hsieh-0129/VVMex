@@ -67,6 +67,19 @@ public:
     HaloExchanger(const HaloExchanger&) = delete;
     HaloExchanger& operator=(const HaloExchanger&) = delete;
 
+    // Keep solver dot products ordered with the halo transfers on this stream.
+    void
+    sum_device_doubles(double* values, size_t count) const {
+        if (!is_single_rank_) {
+            const auto result =
+                ncclAllReduce(values, values, count, ncclDouble, ncclSum, nccl_comm_, stream_);
+            if (result != ncclSuccess) {
+                throw std::runtime_error(
+                    std::string("NCCL sum failed: ") + ncclGetErrorString(result));
+            }
+        }
+    }
+
     void exchange_halos(State& state);
 
     template <typename FieldT>

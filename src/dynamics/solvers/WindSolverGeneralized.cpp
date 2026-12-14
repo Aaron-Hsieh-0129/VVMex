@@ -279,9 +279,9 @@ WindSolver::prepare_generalized_wind_recovery(
 
     options.horizontal.psi_q2_plus = mapped_psi_north_;
 
-    options.horizontal.iterations =
-        initial ? config_.get_value<int>("dynamics.solver.initial_iterations")
-                : params_.solver_iteration;
+    if (initial && options.horizontal.method == HorizontalEllipticSolver::Method::Jacobi) {
+        options.horizontal.iterations = config_.get_value<int>("dynamics.solver.initial_iterations");
+    }
 
     options.inverse_dz = mapped_inverse_dz_;
 
@@ -506,7 +506,7 @@ WindSolver::execute_generalized_wind_diagnostic(const bool initial,
 
 #if defined(ENABLE_NCCL)
 
-    if (initial) {
+    if (initial || options.horizontal.method == HorizontalEllipticSolver::Method::PCG) {
         diagnose();
         return;
     }
