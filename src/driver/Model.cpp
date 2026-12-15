@@ -14,6 +14,13 @@ Model::Model(const Utils::ConfigurationManager& config,
     : config_(config), params_(params), grid_(grid), state_(state), halo_exchanger_(halo_exchanger),
       bc_manager_(grid, grid.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
     VVM::Real dt_s = params_.get_value_host(params_.dt);
+    if (config_.get_value<bool>("performance.stability_diagnostics", false)) {
+        if (grid_.geometry().kind() != Core::Geometry::GeometryKind::RegularLatLon) {
+            throw std::invalid_argument(
+                "Stability diagnostics require a regular latitude-longitude grid.");
+        }
+        stability_ = std::make_unique<StabilityDiagnostics>(grid_);
+    }
 
     std::string mode = config_.get_value<std::string>("simulation.idealized_test", "none");
     std::vector<std::string> no_solver_mode = {"advection_u",
@@ -365,6 +372,13 @@ Model::ensure_field_cache() {
 void
 Model::run_step(VVM::Real dt) {
     ensure_field_cache();
+    using Stage = StabilityDiagnostics::Stage;
+    const auto report = [&](Stage stage) {
+        if (stability_) {
+            VVM::Utils::Timer timer("stability_diagnostics");
+            stability_->report(stage, state_, params_, dt);
+        }
+    };
 
     size_t current_step = state_.get_step();
     VVM::Real current_time = state_.get_time();
@@ -422,8 +436,12 @@ Model::run_step(VVM::Real dt) {
 
     // P3 Microphysics based on (t+1) thermodynamics variables
     if (p3_) {
-        VVM::Utils::Timer timer("p3");
-        p3_->run(state_, dt);
+        report(Stage::BeforeP3);
+        {
+            VVM::Utils::Timer timer("p3");
+            p3_->run(state_, dt);
+        }
+        report(Stage::AfterP3);
     }
 
     if (cleo_) {
@@ -664,14 +682,18 @@ Model::run_step(VVM::Real dt) {
     }
 
     if (wind_solver_) {
-        VVM::Utils::Timer timer("dynamics_wind_total");
-        if (predict_uvtopmn_) {
-            dycore_->compute_uvtopmn();
+        report(Stage::BeforeWind);
+        {
+            VVM::Utils::Timer timer("dynamics_wind_total");
+            if (predict_uvtopmn_) {
+                dycore_->compute_uvtopmn();
+            }
+            if (area_mean_nudging_) {
+                area_mean_nudging_->apply_uvtopmn(state_, dt);
+            }
+            dycore_->compute_wind_fields();
         }
-        if (area_mean_nudging_) {
-            area_mean_nudging_->apply_uvtopmn(state_, dt);
-        }
-        dycore_->compute_wind_fields();
+        report(Stage::AfterWind);
     }
     {
         VVM::Utils::Timer timer("dynamics_diagnostics");

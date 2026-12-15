@@ -1398,6 +1398,25 @@ Surface values, mol/mol. Used for any gas in `active_gases` that the model does 
 
 Only include fields that exist in the current state and are exercised by the run. If you disable a physics package, remove its fields from the list unless the code still allocates them for your case.
 
+## `performance.stability_diagnostics`
+
+Set this boolean to `true` for short regular latitude-longitude runs. It defaults
+to `false`. Each `[Stability]` line identifies the step being attempted and its
+target time. An entry like `Tmin_K=208@r6(46,0,6102)` gives the value, compute
+rank and zero-based global indices in `(k,j,i)` order. Nonfinite values take
+priority over finite extrema. The scan excludes halos and includes terrain-filled
+levels because P3 packs those levels too.
+
+The checks report minimum air temperature before and after P3 and wind recovery.
+Wind checks also report peak absolute U, V and W in m/s and the maximum local
+Courant sum `dt * (abs(u)/dx + abs(v)/dy + abs(w)/dz)` on the positive faces.
+This sum is a diagnostic estimate. The stability limit depends on the scheme.
+After recovery, `absDU`, `absDV` and `absDW` are the largest absolute pointwise
+changes across recovery. Each metric has its own location.
+
+The checks store three local wind volumes and synchronize the compute ranks
+at each report. Disable them for throughput measurements.
+
 ## `performance.timing`
 
 Controls the built-in timing instrumentation. All optional.
