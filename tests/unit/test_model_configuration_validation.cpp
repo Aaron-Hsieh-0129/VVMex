@@ -390,6 +390,19 @@ run_tests() {
     spatial["netcdf_reader"] = {{"source_file", "surface.nc"},
         {"variables_to_read", {{"2d", Json::array({"topo", "vegtype", "soiltype", "Tg"})}}}};
     check_validation(directory, "rll_spatial_terrain", spatial, 1, true);
+    Json analysis = spatial;
+    analysis["initial_conditions"] = {{"format", "netcdf"},
+        {"rll_mountain", {{"terrain_source", "netcdf"}}}};
+    auto& fields = analysis["netcdf_reader"]["variables_to_read"];
+    fields["1d"] = Json::array({"thbar", "qvbar"});
+    fields["3d"] = Json::array({"th", "qv", "u", "v", "w"});
+    check_validation(directory, "rll_3d_analysis", analysis, 1, true);
+    fields["3d"].erase(4);
+    check_validation(directory, "rll_3d_missing_w", analysis, 1, false, "3d: w");
+    fields["3d"].push_back("w");
+    fields.erase("1d");
+    check_validation(directory, "rll_3d_missing_reference", analysis, 1, false, "1d: thbar");
+
     spatial["dynamics"]["prognostic_variables"]["xi"]["tendency_terms"]["buoyancy"]
            ["temporal_scheme"] = "ForwardEuler";
     spatial["dynamics"]["prognostic_variables"]["eta"]["tendency_terms"]["buoyancy"]

@@ -47,6 +47,10 @@ public:
     void apply_tracer_boundary_conditions() const;
     void load_restart() const;
 
+    void initialize_spatial_reference() const;
+    void initialize_spatial_wind() const;
+    void initialize_mapped_curl() const;
+
 private:
     mutable bool canonical_horizontal_vorticity_initialized_ = false;
 

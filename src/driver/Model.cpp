@@ -156,6 +156,9 @@ Model::init() {
 
     if (p3_) {
         p3_->initialize(state_);
+        if (Core::is_rll_spatial_atmosphere(config_)) {
+            p3_->refresh_total_condensate(state_);
+        }
     }
     if (cleo_) {
         cleo_->initialize(state_);
@@ -268,6 +271,11 @@ Model::init() {
         if (!initializer.restored_canonical_horizontal_state()) {
             dycore_->update_contravariant_wind_shadow_state();
         }
+    }
+    else if (Core::is_rll_spatial_atmosphere(config_)) {
+        // Keep the observed staggered winds through step zero. The first
+        // recovery seeds the channel circulation from this physical wind.
+        dycore_->update_contravariant_wind_shadow_state();
     }
     else if (wind_solver_ &&
              (config_.get_value<bool>("initial_conditions.diagnose_wind_from_vorticity", false) ||
