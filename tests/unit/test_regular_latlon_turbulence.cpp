@@ -860,7 +860,12 @@ make_configuration() {
     "P0": 100000
   },
 
-  "physics": {},
+  "physics": {
+    "turbulence": {
+      "minimum_diffusivity_m2_s": 10.0,
+      "coefficient_cap": { "enable": false }
+    }
+  },
 
   "output": {
     "engine": "HDF5"
@@ -971,6 +976,16 @@ main(int argc, char** argv) {
         // ------------------------------------------------------------
         // Tests
         // ------------------------------------------------------------
+
+        // At rest both closure coefficients should reach the configured floor.
+        fill_3d(state, "u_con", real(0));
+        fill_3d(state, "v_con", real(0));
+        turbulence.compute_coefficients(state, real(2));
+        const int mid = HALO + 1;
+        for (const auto* field : {"RKM", "RKH"}) {
+            const auto values = state.get_field<3>(field).get_host_data();
+            report(field, values(mid, mid, mid) == real(10));
+        }
 
         test_constant_fields(turbulence, state, grid);
 

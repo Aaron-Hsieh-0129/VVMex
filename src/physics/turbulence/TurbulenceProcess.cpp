@@ -268,6 +268,11 @@ TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
       masks_(grid.get_local_total_points_z(),
           grid.get_local_total_points_y(),
           grid.get_local_total_points_x()) {
+    critmn_ = config_.get_value<Real>("physics.turbulence.minimum_diffusivity_m2_s", real(1.0));
+    if (!std::isfinite(critmn_) || critmn_ < real(0.0)) {
+        throw std::invalid_argument(
+            "physics.turbulence.minimum_diffusivity_m2_s must be finite and nonnegative.");
+    }
     coefficient_cap_enabled_ =
         config_.get_value<bool>("physics.turbulence.coefficient_cap.enable", false);
     coefficient_cap_safety_factor_ =
@@ -385,7 +390,11 @@ TurbulenceProcess::initialize(Core::State& state) {
     vk_ = 0.4;
     deld_ = std::pow(dx_ * dy_ * dz_, 1.0 / 3.0);
     ramd0s_ = std::pow(0.23 * deld_, 2.0);
-    critmn_ = 1.0;
+    if (grid_.get_mpi_rank() == 0) {
+        std::cout << "[Turbulence] RKM/RKH minimum_m2_s=" << critmn_
+                  << " coefficient_cap=" << (coefficient_cap_enabled_ ? "on" : "off")
+                  << std::endl;
+    }
 
     init_boundary_masks(state);
     if (coefficient_cap_enabled_) {

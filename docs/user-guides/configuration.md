@@ -1274,10 +1274,12 @@ and CLEO checkout give the same binaries byte for byte. When `seed` is missing o
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `enable_turbulence` | bool | `false` | Enables the subgrid turbulence scheme, which produces `RKM`/`RKH`. |
+| `minimum_diffusivity_m2_s` | real | `1.0` | Nonnegative floor for both RKM and RKH in m²/s, applied in active cells before upper limits. |
 | `coefficient_cap.enable` | bool | `false` | Limit explicit momentum and heat diffusivities on `regular_latlon` grids only. |
 | `coefficient_cap.safety_factor` | real | `0.8` | When enabled, must be finite and strictly between 0 and 1. |
 
-Enable turbulence and the cap together. The cap in m²/s is
+The optional coefficient cap requires turbulence. Turning it off leaves the
+closure's cell-volume limit in place. The optional cap in m²/s is
 `safety_factor / (dt_s * (H + V))`, where `H` and `V` are the horizontal
 and vertical unit-diffusivity rate bounds.
 The model reports `Km_Kh_cap_m2_s` at startup.
