@@ -1,6 +1,7 @@
 #ifndef VVM_CORE_REGULAR_LAT_LON_MODEL_CONFIGURATION_HPP
 #define VVM_CORE_REGULAR_LAT_LON_MODEL_CONFIGURATION_HPP
 
+#include "core/configuration/SpongeProfile.hpp"
 #include "core/grid/GridSpecification.hpp"
 #include "utils/ConfigurationManager.hpp"
 #include <algorithm>
@@ -156,8 +157,9 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
             config.get_value<double>("dynamics.forcings.sponge_layer.sponge_layer_base", -1.);
         const double timescale =
             config.get_value<double>("dynamics.forcings.sponge_layer.inv_CRAD", 60.);
-        const double base_timescale =
-            config.get_value<double>("dynamics.forcings.sponge_layer.base_timescale_s", 1800.);
+        const double base_timescale = sponge_profile(config) == SpongeProfile::Exponential
+            ? config.get_value<double>("dynamics.forcings.sponge_layer.base_timescale_s", 1800.)
+            : timescale;
         // Stretched-grid physical bounds are checked against initialized heights
         // by SpongeLayer; nz * dz is a computational-coordinate height.
         if (!std::isfinite(base) || base <= v.dz ||

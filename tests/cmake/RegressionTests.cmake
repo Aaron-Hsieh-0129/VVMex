@@ -75,3 +75,6 @@ set_tests_properties(Verify_grid_configuration_equivalence PROPERTIES
     LABELS "integration"
     TIMEOUT 120
 )
+
+vvm_add_model_test(test_sponge_profiles
+    SCRIPT check_sponge_profiles.py OUTPUT sponge_profiles LABELS regression)

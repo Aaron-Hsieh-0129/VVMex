@@ -162,6 +162,11 @@ run_tests() {
     check_validation(directory, "legacy", legacy, 4, true);
     check_validation(directory, "structured", structured, 4, true);
 
+    Json invalid_profile = legacy;
+    invalid_profile["dynamics"]["forcings"]["sponge_layer"] = {
+        {"enable", true}, {"profile", "unknown"}, {"sponge_layer_base", 1000.}};
+    check_validation(directory, "bad_sponge_profile", invalid_profile, 1, false, "sponge_layer.profile");
+
     Json horizontal_only = legacy;
     horizontal_only["grid"]["horizontal"] = structured["grid"]["horizontal"];
     check_validation(directory, "structured_horizontal_legacy_vertical", horizontal_only, 4, true);
@@ -456,6 +461,16 @@ run_tests() {
     bad = moist;
     bad["dynamics"]["forcings"]["sponge_layer"]["inv_CRAD"] = 0.;
     check_validation(directory, "rll_bad_sponge_time", bad, 1, false, "positive timescale");
+    bad = moist;
+    auto& sponge = bad["dynamics"]["forcings"]["sponge_layer"];
+    sponge["base_timescale_s"] = 0.;
+    check_validation(directory, "linear_ignores_base_time", bad, 1, true);
+    sponge["profile"] = "exponential";
+    check_validation(directory, "exponential_bad_base_time", bad, 1, false, "positive timescale");
+    sponge["base_timescale_s"] = 1800.;
+    check_validation(directory, "rll_exponential_sponge", bad, 1, true);
+    sponge["profile"] = "exponntial";
+    check_validation(directory, "rll_bad_sponge_profile", bad, 1, false, "sponge_layer.profile");
     Json restart = moist;
     restart["restart"]["enable"] = true;
     check_validation(directory, "rll_restart_allowed", restart, 1, true);

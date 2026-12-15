@@ -23,6 +23,7 @@ set(VVM_CORE_HEADERS
 
     configuration/ModelConfigurationValidation.hpp
     configuration/RegularLatLonModelConfiguration.hpp
+    configuration/SpongeProfile.hpp
     initialization/StartupCollectives.hpp
 
     haloexchange/HaloExchanger.hpp

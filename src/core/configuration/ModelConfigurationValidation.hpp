@@ -5,6 +5,7 @@
 
 #include "core/grid/GridSpecification.hpp"
 #include "core/configuration/RegularLatLonModelConfiguration.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include "utils/ConfigurationManager.hpp"
 #include "utils/NumericalConfigurationValidation.hpp"
 
@@ -27,6 +28,9 @@ validate_model_numerical_configuration(const Utils::ConfigurationManager& config
 
     if (is_rll_idealized(config)) {
         validate_rll_idealized(config, specification);
+    }
+    else if (config.get_value<bool>("dynamics.forcings.sponge_layer.enable", false)) {
+        sponge_profile(config);
     }
     if (horizontal.geometry.kind != Geometry::GeometryKind::Cartesian &&
         horizontal.topology.q1 != HorizontalEdgeTopology::Periodic) {

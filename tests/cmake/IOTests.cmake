@@ -11,14 +11,26 @@ set(OUTPUT_PRECISION_WORKDIR "${CMAKE_BINARY_DIR}/output_precision")
 add_executable(test_compressed_hdf5 integration/test_compressed_hdf5.cpp)
 target_include_directories(test_compressed_hdf5 PRIVATE ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(test_compressed_hdf5 PRIVATE HDF5::HDF5 MPI::MPI_CXX)
+# Multi-rank compressed writes require ROMIO on Open MPI. Its component
+# name varies by release, so query the MPI installation used by CTest.
+get_filename_component(_mpi_bin "${MPIEXEC_EXECUTABLE}" DIRECTORY)
+if(EXISTS "${_mpi_bin}/ompi_info")
+    execute_process(COMMAND "${_mpi_bin}/ompi_info" --parsable --param io all
+                    OUTPUT_VARIABLE _mpi_io_components)
+    string(REGEX MATCH "mca:io:(romio[0-9]*):" _romio_match "${_mpi_io_components}")
+    set(_romio_component "${CMAKE_MATCH_1}")
+endif()
 foreach(RANKS 1 4)
     add_test(NAME test_compressed_hdf5_r${RANKS}
-             COMMAND ${CMAKE_COMMAND} -E env OMPI_MCA_io=romio321
-                     ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${RANKS}
+             COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${RANKS}
                      ${VVM_MPI_BIND_ARGS} $<TARGET_FILE:test_compressed_hdf5>
                      ${CMAKE_BINARY_DIR}/compressed_hdf5_r${RANKS}.h5)
     set_tests_properties(test_compressed_hdf5_r${RANKS} PROPERTIES
                         LABELS "integration;compression" TIMEOUT 120)
+    if(_romio_component)
+        set_tests_properties(test_compressed_hdf5_r${RANKS} PROPERTIES
+                             ENVIRONMENT "OMPI_MCA_io=${_romio_component}")
+    endif()
     _vvm_set_test_resources(test_compressed_hdf5_r${RANKS} ${RANKS})
 endforeach()
 add_executable(test_hdf5_precision integration/test_hdf5_precision.cpp)

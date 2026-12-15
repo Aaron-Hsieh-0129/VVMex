@@ -1,5 +1,6 @@
 #include "SpongeLayer.hpp"
 #include "SpongeCoefficient.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include <iostream>
 #include <cmath>
 #include <stdexcept>
@@ -60,10 +61,12 @@ SpongeLayer::initialize(Core::State& state) {
         state.add_field<1>("CGR_vort", {nz});
     }
 
+    const bool exponential = Core::sponge_profile(config_) == Core::SpongeProfile::Exponential;
     const VVM::Real top_timescale =
         config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.inv_CRAD", real(60.));
-    const VVM::Real base_timescale =
-        config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.base_timescale_s", real(1800.));
+    const VVM::Real base_timescale = exponential
+        ? config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.base_timescale_s", real(1800.))
+        : top_timescale;
     const VVM::Real sponge_layer_base =
         config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.sponge_layer_base", -1);
     // z_up at the last physical level is the model's upper boundary.
@@ -95,14 +98,42 @@ SpongeLayer::initialize(Core::State& state) {
               << k_start_thermo - h << std::endl;
     std::cout << "The sponge layer for vort variables will start at k (physical grid) = "
               << k_start_vort - h << std::endl;
-    std::cout << "Exponential sponge: base = " << sponge_layer_base
-              << " m, top = " << sponge_layer_top << " m, relaxation times = "
-              << base_timescale << " s (base), " << top_timescale << " s (top)" << std::endl;
-
     auto& z_mid = params_.z_mid.get_device_data();
     auto& z_up = params_.z_up.get_device_data();
     auto& CGR_thermo = CGR_thermo_ref_.get(state, "CGR_thermo").get_mutable_device_data();
+    auto& CGR_vort = CGR_vort_ref_.get(state, "CGR_vort").get_mutable_device_data();
     Kokkos::deep_copy(CGR_thermo, real(0.));
+    Kokkos::deep_copy(CGR_vort, real(0.));
+
+    if (!exponential) {
+        // Original VVM uses the same two midpoints for both ramps, including
+        // the vorticity rate evaluated at z_up. Preserve the operation order.
+        const Real base = z_mid_host(k_start_thermo - 1);
+        const Real top = z_mid_host(nz - h - 1);
+        const Real rate = CRAD_;
+        std::cout << "Linear sponge: base = " << sponge_layer_base
+                  << " m, reference midpoints = " << base << " and " << top
+                  << " m, top relaxation time = " << top_timescale << " s" << std::endl;
+        // A base above the highest midpoint leaves only the separate top-zeta drag.
+        if (k_start_thermo == nz - h) {
+            return;
+        }
+        Kokkos::parallel_for("linear_sponge_thermo",
+            Kokkos::RangePolicy<>(k_start_thermo, nz - h),
+            KOKKOS_LAMBDA(const int k) {
+                CGR_thermo(k) = rate * (z_mid(k) - base) / (top - base);
+            });
+        Kokkos::parallel_for("linear_sponge_vort",
+            Kokkos::RangePolicy<>(k_start_vort, nz - h),
+            KOKKOS_LAMBDA(const int k) {
+                CGR_vort(k) = rate * (z_up(k) - base) / (top - base);
+            });
+        return;
+    }
+
+    std::cout << "Exponential sponge: base = " << sponge_layer_base
+              << " m, top = " << sponge_layer_top << " m, relaxation times = "
+              << base_timescale << " s (base), " << top_timescale << " s (top)" << std::endl;
     Kokkos::parallel_for("assign_coefficient",
         Kokkos::RangePolicy<>(k_start_thermo, nz - h),
         KOKKOS_LAMBDA(const int k) {
@@ -110,8 +141,6 @@ SpongeLayer::initialize(Core::State& state) {
                 z_mid(k), sponge_layer_base, sponge_layer_top, base_timescale, top_timescale);
         });
 
-    auto& CGR_vort = CGR_vort_ref_.get(state, "CGR_vort").get_mutable_device_data();
-    Kokkos::deep_copy(CGR_vort, real(0.));
     Kokkos::parallel_for("assign_coefficient",
         Kokkos::RangePolicy<>(k_start_vort, nz - h),
         KOKKOS_LAMBDA(const int k) {

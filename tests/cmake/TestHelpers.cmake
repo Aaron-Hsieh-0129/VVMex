@@ -51,9 +51,8 @@ endfunction()
 # A default_cases case, checked against a stored per-variable digest. Full
 # baselines do not scale here (rcemip output is ~1 GB), so check_output.py
 # compares SHA-256 digests instead. A reference can self-declare canonical
-# float32 narrowing when cross-machine FP64 low bits are not portable. RCEMIP's
-# six wind/vorticity fields also have whole-field bounded roundoff digests for
-# FP32 rounding midpoints; see docs/developer-guides/reproducibility.md.
+# float32 narrowing when cross-machine FP64 low bits are not portable, as in
+# RCEMIP. See docs/developer-guides/reproducibility.md.
 #   add_case_test(<case> <ranks> <label>)   label "" => default tier
 function(add_case_test CASE_NAME RANKS LABEL)
     set(EXTRA_CFG_ARGS ${ARGN})
@@ -72,10 +71,12 @@ function(add_case_test CASE_NAME RANKS LABEL)
                      --seconds ${VVM_TEST_SECONDS} ${EXTRA_CFG_ARGS}
              WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
 
+    # Resolve relative NetCDF inputs against the same checkout as the case
+    # config and reference, even when VVM_ROOT points to a shared installation.
     add_test(NAME Run_${TAG}
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${RANKS} ${VVM_MPI_BIND_ARGS}
                      ${GPU_WRAP} $<TARGET_FILE:vvm> ${CFG}
-             WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
     add_test(NAME Verify_${TAG}
              COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/check_output.py

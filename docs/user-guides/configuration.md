@@ -928,19 +928,31 @@ Adaptive solves run outside the fixed-iteration CUDA graphs.
 
 ### `dynamics.forcings.sponge_layer`
 
-The sponge varies exponentially with physical height. Both time settings
-are **seconds**. A smaller value means stronger damping.
+An enabled sponge uses the original linear profile by default. Set
+`profile` to `"exponential"` for exponential damping, including when
+continuing a run that used that profile. Both time settings are in
+**seconds**. A smaller value means stronger damping.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `enable` | bool | `false` | Enable the upper sponge. |
+| `profile` | string | `"linear"` | Select `"linear"` or `"exponential"`. |
 | `damp_thermo` | bool | `true` | Relax `th` and `qv` toward their background profiles and damp active P3 scalars toward zero at `z_mid`. |
 | `damp_vort` | bool | `true` | Damp `xi` and `eta` at `z_up` and top-boundary `zeta` at the top rate. RLL uses the background-relative top vorticity when available. |
 | `sponge_layer_base` | real | `-1` | Set explicitly when enabled, in meters at or above the lower boundary and strictly below the physical lid. |
-| `base_timescale_s` | real | `1800` | Positive finite relaxation time at the base. |
+| `base_timescale_s` | real | `1800` | Positive finite relaxation time at the base for the exponential profile only. |
 | `inv_CRAD` | real | `60` | Positive finite relaxation time at the top. The model takes its reciprocal to compute the rate. |
 
-The rate is zero below the base. At the base it jumps to `1 / base_timescale_s`.
+Both profiles have zero damping below the configured base. The top-boundary
+`zeta` rate is `1 / inv_CRAD` for either profile.
+
+**Linear** uses the midpoint immediately below the first active thermodynamic
+level as `z0` and the highest physical midpoint as `z1`. The rate is
+`(z - z0) / (z1 - z0) / inv_CRAD`. The same two midpoints define the ramp
+for both `z_mid` and `z_up`. If the base is above the highest midpoint,
+only the top-boundary damping applies.
+
+**Exponential** starts at `1 / base_timescale_s` at the configured base.
 For a fractional height `f = (z - base) / (top - base)` within the layer,
 the rate in inverse seconds is `(base_timescale_s / inv_CRAD)^f / base_timescale_s`.
 At the lid the default rate is 30 times the base rate. The lid is the last
@@ -949,7 +961,7 @@ choosing the base. The startup log prints both heights and timescales.
 
 For the RLL mountain case, supply a text profile and set the base above
 `dz`. Uniform RLL levels also require `base < (nz - 1.5) * dz`.
-The stretched terrain example uses the following settings.
+The following example selects exponential damping for stretched terrain.
 
 ```json
 {
@@ -957,6 +969,7 @@ The stretched terrain example uses the following settings.
     "forcings": {
       "sponge_layer": {
         "enable": true, "damp_thermo": true, "damp_vort": true,
+        "profile": "exponential",
         "sponge_layer_base": 24164.48275862069,
         "base_timescale_s": 1800.0,
         "inv_CRAD": 60.0
@@ -1042,10 +1055,10 @@ to `true`.
     "forcings": {
       "sponge_layer": {
         "enable": false,
+        "profile": "linear",
         "damp_thermo": true,
         "damp_vort": true,
         "sponge_layer_base": -1.0,
-        "base_timescale_s": 1800.0,
         "inv_CRAD": 60.0
       },
       "random_perturbation": {

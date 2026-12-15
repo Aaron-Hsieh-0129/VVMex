@@ -4,5 +4,7 @@ numpy
 matplotlib
 scipy
 ruamel.yaml
+# CLEO model and superdroplet tests read the generated Zarr stores.
+zarr
 # BP5/RLL history and restart verification scripts use ADIOS2's Python reader.
 adios2>=2.11

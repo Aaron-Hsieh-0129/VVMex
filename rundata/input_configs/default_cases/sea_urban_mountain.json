@@ -90,7 +90,7 @@
         },
         "forcings": {
             "sponge_layer": {
-                "enable": true,
+                "enable": false,
                 "damp_thermo": true,
                 "damp_vort": true,
                 "sponge_layer_base": 29000.0,

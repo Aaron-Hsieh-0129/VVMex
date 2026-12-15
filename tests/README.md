@@ -4,6 +4,12 @@ Enable tests with `-DBUILD_TESTS=ON` on your usual machine preset, build, then
 run CTest. Source your normal build environment first (`VVM_ROOT`, libraries,
 MPI, and Python dependencies).
 
+Install the Python dependencies in the interpreter selected by CMake with
+`python3 -m pip install -r tools/ci/requirements.txt`. This includes ADIOS2 for
+BP5 restart checks and SciPy and Zarr for CLEO. GPU regressions need the HDF5
+baselines from Git LFS. Run `git lfs pull --include="tests/baselines/*.h5"`
+if your checkout contains pointer files.
+
 ```sh
 cmake --preset blaze -DBUILD_TESTS=ON
 cmake --build build -j 8
