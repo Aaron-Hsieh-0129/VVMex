@@ -120,6 +120,8 @@ void LandProcess::init() {
     const auto& th_v = th_ref_.get(state_, "th").get_device_data();
     const auto& pibar_v = pibar_ref_.get(state_, "pibar").get_device_data();
     const auto& topo_v = topo_ref_.get(state_, "topo").get_device_data();
+    const auto snow_depth = snwdph_ref_.get(state_, "snwdph").get_device_data();
+    const auto snow_water = sneqv_ref_.get(state_, "sneqv").get_device_data();
     const auto& Tg = Tg_ref_.get(state_, "Tg").get_device_data();
     const Kokkos::Array<Core::Field<2>::ViewType, 4> soil_temperature{
         st1_ref_.get(state_, "st1").get_mutable_device_data(),
@@ -154,8 +156,8 @@ void LandProcess::init() {
             m_cmx(i, j) = 0.;
             m_chx(i, j) = 0.;
             m_canopy(i, j) = 0.0;
-            m_snwdph(i, j) = 0.0;
-            m_sneqv(i, j) = 0.0;
+            m_snwdph(i, j) = snow_depth(vj, vi);
+            m_sneqv(i, j) = snow_water(vj, vi);
 
             m_t1(i, j) = th_v(hx, vj, vi) * pibar_v(hx);
             // VVM uses m_t1 for m_tskin
