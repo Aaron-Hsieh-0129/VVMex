@@ -5,8 +5,8 @@ preset and an H100 GPU. If `/data/Aaron/libs_VVMex/env_setup.sh` is already
 installed, skip to [Configure and build VVMex](#configure-and-build-vvmex).
 
 For a new installation, use a clean prefix. Build GCC first, install the
-multi-CUDA HPC SDK and CMake, then build the I/O libraries, Kokkos, libfabric
-and ADIOS2. Use the same shell throughout. The CPU-only guide uses a separate
+multi-CUDA HPC SDK and CMake, then build the I/O libraries, Blosc2, Kokkos,
+libfabric and ADIOS2. Use the same shell throughout. The CPU-only guide uses a separate
 OpenMP stack.
 
 ## 0. Preparation
@@ -161,7 +161,8 @@ cd ..
 
 ### Blosc2 2.15.2
 
-The reference ADIOS2 build enables Blosc2 compression for BP5.
+Install Blosc2 before configuring ADIOS2. The default GPU build includes
+Blosc2 support for BP5 compression.
 
 ```bash
 wget https://github.com/Blosc/c-blosc2/archive/refs/tags/v2.15.2.tar.gz -O c-blosc2-2.15.2.tar.gz
@@ -175,6 +176,7 @@ cmake -S . -B build \
     -DBUILD_BENCHMARKS=OFF -DBUILD_EXAMPLES=OFF -DBUILD_PLUGINS=OFF
 cmake --build build -j$(nproc)
 cmake --install build
+test -f "$INSTALL_DIR/lib/cmake/Blosc2/Blosc2Config.cmake"
 cd ..
 ```
 
@@ -317,18 +319,19 @@ export LD_LIBRARY_PATH=$INSTALL_DIR/lib:$INSTALL_DIR/lib64:$LD_LIBRARY_PATH
 ```
 
 
-## 3. ADIOS2 2.13.0-rc2
+## 3. ADIOS2 2.13.0
 
-Use the release candidate tag below to match the reference installation.
-`bpls -V` prints `2.13.0` for this build. SST I/O ranks handle host buffers,
-so build ADIOS2 with MPI and SST and disable its Kokkos and CUDA backends.
-The model itself links static CUDA Kokkos. The Python reader is installed
-separately for tests.
+Both gaia-ntu presets use the final `v2.13.0` release. Check the source tag
+before building because `bpls -V` also prints `2.13.0` for the release candidate.
+The default recipe enables MPI, SST and [Blosc2](#blosc2-2152). The model
+links static CUDA Kokkos and passes host buffers to ADIOS2, so leave the
+ADIOS2 Kokkos and CUDA backends disabled.
 
 ```bash
-git clone --branch v2.13.0-rc2 --depth 1 --recurse-submodules \
+git clone --branch v2.13.0 --depth 1 --recurse-submodules \
     https://github.com/ornladios/ADIOS2.git
 cd ADIOS2
+git describe --tags --exact-match  # v2.13.0
 nvflags="--gcc-toolchain=$VVM_GCC_TOOLCHAIN -Mnobuiltin"
 cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
     -DCMAKE_INSTALL_LIBDIR=lib -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON \
@@ -337,7 +340,8 @@ cmake -S . -B build -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR" \
     -DCMAKE_Fortran_FLAGS="--gcc-toolchain=$VVM_GCC_TOOLCHAIN" \
     -DCMAKE_INSTALL_RPATH="$INSTALL_DIR/lib" -DADIOS2_USE_MPI=ON \
     -DADIOS2_USE_HDF5=ON -DHDF5_ROOT="$INSTALL_DIR" -DHDF5_PREFER_PARALLEL=ON \
-    -DADIOS2_USE_Blosc2=ON -DADIOS2_USE_BZip2=ON \
+    -DADIOS2_USE_Blosc2=ON -DBlosc2_DIR="$INSTALL_DIR/lib/cmake/Blosc2" \
+    -DADIOS2_USE_BZip2=ON \
     -DADIOS2_USE_SST=ON -DLIBFABRIC_ROOT="$INSTALL_DIR" -DUCX_ROOT="$HPCX_HOME/ucx" \
     -DADIOS2_USE_Kokkos=OFF -DADIOS2_USE_CUDA=OFF -DADIOS2_USE_Python=OFF
 cmake --build build -j 32
@@ -439,8 +443,8 @@ and packed before ADIOS2 sees them. See [Output](../user-guides/output.md).
 
 Install [the test dependencies](../developer-guides/ci.md) from
 `tools/ci/requirements.txt` in the Python environment selected by
-`Python3_EXECUTABLE`. The base Python installation on the reference host
-needs additional packages for tests such as the ADIOS2 Python reader.
+`Python3_EXECUTABLE`. The lock file includes the ADIOS2 2.13.0 Python reader
+for both CPU and GPU tests.
 Fetch the Git LFS baseline files before running regression tests.
 
 ```bash

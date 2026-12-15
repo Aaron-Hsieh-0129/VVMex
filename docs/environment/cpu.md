@@ -8,11 +8,45 @@ NVHPC is still required because VVMex links `libnvcpumath` and the Noah land
 model uses `nvfortran`. The SDK supplies compilers only in this configuration;
 a pure GCC/gfortran build is not currently supported.
 
-The [reference H100 installation](index.md#reference-gpu-stack) provides CUDA
-Kokkos. The `gaia-ntu-cpu` preset expects a separate OpenMP installation under
-`/data/Aaron/libs_VVMex_269` and a separate ADIOS2 prefix. Those paths are
-absent on the reference GPU host. Use the standalone CPU recipe below and
-point a CPU preset at its installation.
+## CPU builds on gaia-ntu
+
+The `gaia-ntu-cpu` and `gaia-ntu` presets share NVHPC 26.9, HPC-X 2.50 and
+the host I/O libraries in `/data/Aaron/libs_VVMex`, including
+[ADIOS2 2.13.0](gpu.md#3-adios2-2130). The CPU preset selects a separate
+static OpenMP Kokkos in `/data/Aaron/libs_VVMex/kokkos-cpu`. HPC-X can load
+CUDA runtime libraries even when the model runs entirely on the CPU.
+
+From the checkout root on a provisioned host, run
+
+```bash
+source /data/Aaron/libs_VVMex/env_setup.sh
+export VVM_ROOT="$PWD"
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+cmake --preset gaia-ntu-cpu -DBUILD_TESTS=ON
+cmake --build --preset gaia-ntu-cpu
+ctest --test-dir build_cpu --output-on-failure
+```
+
+To add CPU support to a fresh [GPU installation](gpu.md), use the same
+environment as above and build just the OpenMP variant of Kokkos in a
+scratch directory.
+
+```bash
+wget https://github.com/kokkos/kokkos/releases/download/4.7.01/kokkos-4.7.01.tar.gz
+tar -xzf kokkos-4.7.01.tar.gz
+cmake -S kokkos-4.7.01 -B kokkos-build-cpu \
+    -DCMAKE_INSTALL_PREFIX="$INSTALL_DIR/kokkos-cpu" -DCMAKE_INSTALL_LIBDIR=lib \
+    -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=17 -DCMAKE_CXX_COMPILER=mpic++ \
+    -DCMAKE_CXX_FLAGS="--gcc-toolchain=$VVM_GCC_TOOLCHAIN -Mnobuiltin" \
+    -DKokkos_ENABLE_SERIAL=ON -DKokkos_ENABLE_OPENMP=ON \
+    -DKokkos_ENABLE_CUDA=OFF -DBUILD_SHARED_LIBS=OFF
+cmake --build kokkos-build-cpu -j 32
+cmake --install kokkos-build-cpu
+grep 'set(Kokkos_DEVICES ' "$INSTALL_DIR/kokkos-cpu/lib/cmake/Kokkos/KokkosConfigCommon.cmake"
+# Expected OPENMP;SERIAL
+```
+
+For a dedicated CPU host, follow the standalone recipe below.
 
 ## Build map
 
@@ -490,33 +524,37 @@ export LD_LIBRARY_PATH=$VVM_CPU_DIR/lib:$VVM_CPU_DIR/lib64:$LD_LIBRARY_PATH
 
 ---
 
-## 6. ADIOS2 2.12.1 (without Kokkos)
+## 6. ADIOS2 2.13.0
 
-`ADIOS2_USE_Kokkos=ON` builds `libadios2_core_kokkos.so`, which links Kokkos and
-pulls `libcudart`/`libcuda` into every process that uses ADIOS2. VVMex never hands
-ADIOS2 a Kokkos view — every `Put`/`Get` passes a raw host pointer — so this
-support is simply turned off.
+VVMex passes host buffers to ADIOS2. Disable its Kokkos and CUDA backends
+and enable MPI, parallel HDF5 and SST.
 
 ```bash
-git clone https://github.com/ornladios/ADIOS2.git
+git clone --branch v2.13.0 --depth 1 --recurse-submodules \
+    https://github.com/ornladios/ADIOS2.git
 cd ADIOS2
-git checkout tags/v2.12.1
+git describe --tags --exact-match
 mkdir build && cd build
 cmake .. \
     -DCMAKE_INSTALL_PREFIX=$VVM_CPU_DIR \
+    -DCMAKE_INSTALL_LIBDIR=lib -DBUILD_SHARED_LIBS=ON \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_C_COMPILER=mpicc \
     -DCMAKE_CXX_COMPILER=mpic++ \
+    -DCMAKE_Fortran_COMPILER=mpifort \
+    -DCMAKE_Fortran_FLAGS="--gcc-toolchain=$VVM_CPU_DIR/gcc11" \
     -DCMAKE_CXX_FLAGS="--gcc-toolchain=$VVM_CPU_DIR/gcc11 -Mnobuiltin" \
     -DCMAKE_C_FLAGS="--gcc-toolchain=$VVM_CPU_DIR/gcc11 -Mnobuiltin" \
     -DCMAKE_PREFIX_PATH=$VVM_CPU_DIR \
-    -DHDF5_ROOT=$VVM_CPU_DIR \
+    -DHDF5_ROOT=$VVM_CPU_DIR -DHDF5_PREFER_PARALLEL=ON \
+    -DLIBFABRIC_ROOT=$VVM_CPU_DIR \
     -DADIOS2_USE_MPI=ON \
     -DADIOS2_USE_HDF5=ON \
     -DADIOS2_USE_Blosc2=OFF \
     -DADIOS2_USE_SST=ON \
     -DADIOS2_USE_Kokkos=OFF \
     -DADIOS2_USE_CUDA=OFF \
+    -DADIOS2_USE_Python=OFF \
     -DBUILD_TESTING=OFF
 make -j$(nproc)
 make install
@@ -527,21 +565,22 @@ cd ../..
 ([NVIDIA explanation](https://forums.developer.nvidia.com/t/nvhpc-26-9-fail-at-building-adios2/385435)).
 
 If Blosc2 was installed above, change `ADIOS2_USE_Blosc2` to `ON`.
-Python readers of compressed BP5 also need a Blosc2-enabled ADIOS2 build;
-enable `ADIOS2_USE_Python=ON` if needed (`mpi4py` is required for MPI builds).
+The [CI dependencies](../developer-guides/ci.md#approving-cpu-and-gpu-tests)
+install the Python reader separately. Reading compressed BP5 files requires
+a Blosc2-enabled reader.
 
 Verify:
 
 ```bash
 grep -E "ADIOS2_HAVE_(Kokkos|CUDA|SST|MPI) " \
-     $VVM_CPU_DIR/lib64/cmake/adios2/adios2-config-common.cmake
+     $VVM_CPU_DIR/lib/cmake/adios2/adios2-config-common.cmake
 #   set(ADIOS2_HAVE_MPI TRUE)
 #   set(ADIOS2_HAVE_SST TRUE)
 #   set(ADIOS2_HAVE_CUDA )        <- empty
 #   set(ADIOS2_HAVE_Kokkos )      <- empty
 ```
 
-That file does not record HDF5, so check the generated header instead. HDF5
+Check the generated header for HDF5 support. HDF5
 support is what installs `bp2h5`, the converter described in
 [Output](../user-guides/output.md#converting-to-hdf5):
 
@@ -558,9 +597,8 @@ Read the `#define`, not the `/* CMake Option: ADIOS2_USE_HDF5=OFF */` comment
 directly above it — that comment reports CMake's default, not the value used for
 this build.
 
-The CPU BP5 implementation was validated with the unmodified 2.12.1 release.
-SST remains enabled so existing SST configurations can still be selected; the
-direct BP5 path does not use SST or its transports.
+SST remains available for existing configurations. Direct BP5 output runs
+independently of SST and its transports.
 
 ---
 

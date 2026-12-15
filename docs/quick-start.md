@@ -89,7 +89,7 @@ cmake --build --preset gaia-ntu
 ```
 
 The `gaia-ntu` build preset uses up to 200 parallel jobs. For a
-CPU-only build with the corresponding dependencies installed, use
+[CPU-only build on gaia-ntu](environment/cpu.md#cpu-builds-on-gaia-ntu), use
 `cmake --preset gaia-ntu-cpu -DBUILD_TESTS=ON` and
 `cmake --build --preset gaia-ntu-cpu`. For configure-only presets, use
 `cmake --build` with the preset's `binaryDir`.

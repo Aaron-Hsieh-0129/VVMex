@@ -15,7 +15,7 @@ machine, follow the [GPU installation guide](gpu.md).
 | MPI | HPC-X 2.50, Open MPI 5.0.10rc2, NVHPC compiler wrappers |
 | Kokkos | 4.7.01, HOPPER90, CUDA + OpenMP + Serial, static libraries, RDC and asynchronous CUDA allocation |
 | Parallel I/O | HDF5 1.14.5, NetCDF-C 4.4.1.1, NetCDF-Fortran 4.4.1, PnetCDF 1.14.1 |
-| ADIOS2 | v2.13.0-rc2, shared, MPI, HDF5, SST, Blosc2 and BZip2 enabled, CUDA and Kokkos disabled |
+| ADIOS2 | v2.13.0, shared, MPI, HDF5, SST, Blosc2 and BZip2 enabled, CUDA and Kokkos disabled |
 | Transport and compression | libfabric 1.22.0, zlib 1.3.1, Blosc2 2.15.2 |
 | Model and tests | Release, FP64 throughout, Python 3.14.10 at `/data/Aaron/miniconda3/bin/python3.14` |
 
@@ -55,10 +55,14 @@ GPUs. Each stack is complete; neither must be built before the other.
 
 ## Keep the stacks isolated
 
-Use a different install prefix for each backend and never place both prefixes
-on `LD_LIBRARY_PATH` at the same time. CPU and CUDA builds of Kokkos and ADIOS2
-use the same library names. If both are visible, the loader may silently select
-the wrong backend.
+On gaia-ntu, both presets share the compiler, MPI and host-only ADIOS2 2.13.0.
+The [CPU preset](cpu.md#cpu-builds-on-gaia-ntu) selects static OpenMP Kokkos
+from `/data/Aaron/libs_VVMex/kokkos-cpu`. The GPU preset selects static CUDA
+Kokkos from `/data/Aaron/libs_VVMex`.
+
+Keep the Kokkos installations in separate prefixes. If you build shared
+libraries, include only the selected backend on `LD_LIBRARY_PATH`. The loader
+can silently select the wrong backend when library names match.
 
 Typical symptoms include:
 

@@ -164,7 +164,7 @@ them cannot leave pull requests waiting on a runner that is not there.
 
 ```bash
 export VVM_ROOT=/path/to/VVMex
-tools/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
+tools/ci/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
                          --dir /raid/mog/actions-runner-blaze-cpu
 ```
 
@@ -175,7 +175,7 @@ plus a build tree per run — about 300 MB for a CPU build and 9 GB for a GPU on
 **Without root**, add `--user-service`:
 
 ```bash
-tools/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
+tools/ci/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
                          --dir /raid/mog/actions-runner-blaze-cpu \
                          --user-service
 ```
@@ -206,7 +206,7 @@ Add a second machine by running the same command there with its own `--preset` �
 ### What lands in `.env`, and why it is generated
 
 A runner started as a service reads no shell profile, so it has none of the
-environment a build needs. `tools/ci_runner_env.py` derives it from the preset:
+environment a build needs. `tools/ci/ci_runner_env.py` derives it from the preset:
 
 | Variable | From |
 |---|---|
@@ -240,8 +240,19 @@ ICU version than the system one — .NET then refuses to start with "Couldn't
 find a valid ICU package" and the service never picks up a job. Invariant
 globalization sidesteps the probe, and the runner needs no locale support.
 
-Re-run `tools/setup_ci_runner.sh --preset <name> --env-only` after moving the
-TPLs or editing `CMakePresets.json`, then restart the service.
+After moving dependencies or changing a preset, regenerate the runner's
+`.env` and `.path` and restart the idle service. For the gaia-ntu CPU runner,
+run these commands from the checkout root.
+
+```bash
+export VVM_ROOT="$PWD"
+runner=/data/Aaron/actions-vvmex-runner-cpu
+tools/ci/setup_ci_runner.sh --preset gaia-ntu-cpu --dir "$runner" --test-threads 64 --env-only
+sudo systemctl restart "$(cat "$runner/.service")"
+```
+
+The CPU and GPU services have separate runner directories. Both use the same
+native ADIOS2 2.13.0 installation and Python reader.
 
 ### Once per repository
 
