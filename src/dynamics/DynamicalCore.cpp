@@ -586,6 +586,7 @@ DynamicalCore::compute_wind_fields() {
 void
 DynamicalCore::compute_uvtopmn() {
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
+        wind_solver_->predict_top_angular_momentum(enable_coriolis_, enable_turbulence_);
         return;
     }
     const int nz = grid_.get_local_total_points_z();

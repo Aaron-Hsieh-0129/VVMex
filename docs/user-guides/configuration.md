@@ -802,6 +802,8 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | --- | --- | --- | --- |
 | `w_solver_method` | string | *required* | Vertical velocity solver: `tridiagonal` for the original method, `jacobi` for the 3D-parallel iteration path. |
 | `horizontal_method` | string | `"jacobi"` | Use `"jacobi"` for fixed sweeps or `"pcg"` for residual-controlled 2D Poisson solves on Cartesian and regular latitude–longitude grids. |
+| `preserve_wall_circulation` | bool | `true` | On bounded regular latitude–longitude grids, set this to `false` to skip the wall circulation correction after wind recovery. Wall boundary conditions and periodic circulation constraints remain unchanged. |
+| `predict_top_angular_momentum` | bool | `false` | Predict the top-layer axial angular momentum on a regular latitude–longitude grid with periodic longitude and bounded latitude. This replaces the wall circulation constraint. |
 | `pcg_preconditioner` | string | `"diagonal"` | Set to `"multigrid"` for the paired free-slip solve on regular latitude–longitude grids with periodic longitude and bounded latitude. |
 | `pcg_max_iterations` | int | `4096` | Positive iteration limit for PCG at initialization and each time step. |
 | `pcg_relative_tolerance` | real | `1e-8` (double), `1e-4` (single) | Relative L2 residual tolerance for each potential. Must be strictly between zero and one. |
@@ -810,6 +812,32 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | `initial_iterations` | int | *required for mapped solves* | Positive horizontal Jacobi sweep count for the first wind diagnosis. |
 | `vertical_iterations` | int | *required for mapped solves* | Positive iteration count for the mapped vertical solve. |
 | `psi_q2_plus` | real | derived | Prescribes the upper `q2` wall streamfunction in a mapped channel. The analytic RLL initializer supplies its own wall value. |
+
+To use the prognostic circulation, set `predict_top_angular_momentum` to
+`true`, omit `preserve_wall_circulation` or set it to `false`, and leave
+`dynamics.forcings.areamn.enable` off. Explicitly requesting both constraints
+is an error. The default behavior of existing configurations is unchanged.
+
+The predicted quantity is the area mean of the top zonal covariant wind
+`r u`, where `r = a cos(latitude)`. The planetary contribution to the layer
+integral is constant, but the vertical mass flux carries `r u + OMEGA r²`
+when Coriolis is enabled. Only the lower face of the top layer exchanges
+mass. The implementation assumes horizontally uniform reference density,
+an unobstructed top layer, and no net lateral or lid torque.
+
+Vertical transport uses Adams–Bashforth 2 with a first-order start, including
+after restart. The model uses the saved winds and rebuilds flux history.
+Vertical turbulent stress and sponge drag use forward Euler. With vorticity
+damping enabled, the circulation relaxes on the lid timescale
+(`inv_CRAD` in seconds) toward the prescribed barotropic jet if present,
+otherwise toward zero relative angular momentum. Thermodynamic damping alone
+does not exert a torque.
+
+The elliptic solve retains its streamfunction boundary values. Before the
+wind is committed, a constant is added to the zonal covariant component at
+all levels to match the predicted integral. Its physical wind increment
+scales as `1/r`. This mode retains the closed latitude walls and does not
+filter short waves near them.
 
 For the 1536-longitude RLL example, use `tridiagonal` and positive
 iteration counts. The example's `WRXMU` is `2 / (2π / 1536)²` and depends on

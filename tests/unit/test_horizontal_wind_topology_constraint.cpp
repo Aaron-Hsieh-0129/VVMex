@@ -5,6 +5,7 @@
 #include "core/geometry/RegularLatLonGeometry.hpp"
 #include "dynamics/operators/HorizontalVectorConversion.hpp"
 #include "dynamics/solvers/HorizontalWindTopologyConstraint.hpp"
+#include "dynamics/solvers/TopAngularMomentum.hpp"
 #include "utils/ConfigurationManager.hpp"
 
 #include <Kokkos_Core.hpp>
@@ -97,6 +98,9 @@ struct TemporaryConfig {
                 })");
 
         config["grid"]["horizontal"]["topology"]["q2"] = q2_topology;
+        config["constants"]["OMEGA"] = 1.e-4;
+        config["dynamics"]["forcings"]["sponge_layer"] = {
+            {"enable", true}, {"damp_vort", true}, {"inv_CRAD", 100.0}};
 
         if (q2_topology == "periodic") {
             config["grid"]["horizontal"]["geometry"]["experimental_periodic_latitude"] = true;
@@ -432,6 +436,85 @@ run_periodic(const std::string& path
 }
 
 void
+test_top_angular_momentum(const Utils::ConfigurationManager& config, const Core::Grid& grid,
+    Core::State& state, Core::Field<3>& recovered) {
+    const int h = grid.get_halo_cells();
+    const int nz = grid.get_local_total_points_z();
+    const int ny = grid.get_local_total_points_y(), nx = grid.get_local_total_points_x();
+    const int top = nz - h - 1;
+    Dynamics::TopAngularMomentum prediction(grid, config);
+    if (!state.has_field("RKM")) {
+        state.add_field<3>("RKM", {nz, ny, nx});
+    }
+    Core::Field<1> dz("test thickness", {nz});
+    Core::ScalarView dt("test dt");
+    Kokkos::deep_copy(dt, real(2));
+    Kokkos::deep_copy(dz.get_mutable_device_data(), real(100));
+    Kokkos::deep_copy(state.get_field<1>("rhobar").get_mutable_device_data(), real(1));
+    Kokkos::deep_copy(state.get_field<1>("rhobar_up").get_mutable_device_data(), real(1));
+    Kokkos::deep_copy(state.get_field<3>("RKM").get_mutable_device_data(), real(2));
+    Kokkos::deep_copy(state.get_field<3>("R_eta").get_mutable_device_data(), real(0.1));
+    Kokkos::deep_copy(state.get_field<3>("u_con").get_mutable_device_data(), real(1.e-6));
+    Kokkos::deep_copy(state.get_field<3>("u").get_mutable_device_data(), real(3));
+    const auto w = state.get_field<3>("w").get_mutable_device_data();
+    const auto q = recovered.get_mutable_device_data();
+    // Independent area quadrature for a channel spanning +/-30 degrees.
+    double weight = 0, mean_r = 0, mean_r2 = 0, mean_r4 = 0;
+    for (int j = 0; j < grid.get_global_points_y(); ++j) {
+        const double phi = ((j + 0.5) / grid.get_global_points_y() - 0.5) * std::acos(-1.) / 3.;
+        const double r = 6371220. * std::cos(phi);
+        weight += r;
+        mean_r += r * r;
+        mean_r2 += r * r * r;
+        mean_r4 += r * r * r * r * r;
+    }
+    mean_r /= weight;
+    mean_r2 /= weight;
+    mean_r4 /= weight;
+    const auto arm = grid.geometry().device_view(Core::Geometry::HorizontalLocation::U)
+                         .contravariant_to_physical.a11;
+    const auto reset = [&](Real scale) {
+        Kokkos::parallel_for("TestTopMomentumInput",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx}),
+            KOKKOS_LAMBDA(int k, int j, int i) {
+                const Real r = arm(j, i);
+                // Zero net mass flux, with nonzero angular momentum transport.
+                w(k, j, i) = k == top - 1 ? scale * (r * r / mean_r2 - 1) : 0;
+                q(k, j, i) = real(1.e6) * (k - top);
+            });
+    };
+    const auto check = [&](double expected) {
+        prediction.correct(state, recovered);
+        const auto result = recovered.get_host_data();
+        for (int k = h - 1; k <= top; ++k) {
+            for (int j = h; j < ny - h; ++j) {
+                for (int i = h; i < nx - h; ++i) {
+                    const double error = result(k, j, i) - 1.e6 * (k - top) - expected;
+                    require(std::abs(error) < 200 * std::numeric_limits<Real>::epsilon() * 1.e8,
+                        "incorrect top angular momentum or depth-dependent correction");
+                }
+            }
+        }
+    };
+    reset(0);
+    check(3 * mean_r); // diagnostic initialization from the physical wind
+    const double base = 1.e-6 * mean_r2;
+    const double adv = 1.01e-4 * (mean_r4 / mean_r2 - mean_r2) / 100;
+    const double drag = -base / 100;
+    const double stress = -2 * 0.1 * mean_r / 100;
+    reset(1);
+    prediction.predict(state, dz, dt, true, true);
+    check(base + 2 * (adv + drag + stress));
+    reset(0);
+    prediction.predict(state, dz, dt, true, false);
+    check(base + 2 * (-0.5 * adv + drag));
+    prediction.restart();
+    reset(1);
+    prediction.predict(state, dz, dt, false, false);
+    check(base + 2 * (adv / 101 + drag));
+}
+
+void
 run_channel(const std::string& path
 #if defined(ENABLE_NCCL)
     ,
@@ -580,6 +663,7 @@ run_channel(const std::string& path
         "restart circulation was imported from physical rather than canonical wind");
     require(close_vectors(snapshot_recovered_domain(covariant_q2_wind, grid), incoming_q2),
         "canonical restart correction modified covariant q2 wind");
+    test_top_angular_momentum(config, grid, state, covariant_q1_wind);
 }
 
 } // namespace

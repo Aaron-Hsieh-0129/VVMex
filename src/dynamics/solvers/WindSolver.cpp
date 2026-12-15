@@ -2,11 +2,13 @@
 #include <nvtx3/nvToolsExt.h>
 #endif
 #include <algorithm>
+#include <iostream>
 #include <utility>
 #include <limits>
 #include <stdexcept>
 
 #include "WindSolver.hpp"
+#include "dynamics/solvers/TopAngularMomentum.hpp"
 #include "dynamics/solvers/VerticalEllipticSolver.hpp"
 #include "dynamics/operators/HorizontalWindReconstruction.hpp"
 #include "core/haloexchange/HaloExchanger.hpp"
@@ -61,6 +63,14 @@ WindSolver::WindSolver(const Core::Grid& grid,
       halo_exchanger_(halo_exchanger), horizontal_elliptic_solver_(grid_, halo_exchanger_) {
 
     const auto& horizontal = grid_.horizontal_specification();
+
+    if (config.get_value<bool>("dynamics.solver.predict_top_angular_momentum", false)) {
+        top_angular_momentum_ = std::make_unique<TopAngularMomentum>(grid_, config_);
+        if (grid_.get_mpi_rank() == 0) {
+            std::cout << "[WindSolver] Predicting RLL top-layer axial angular momentum."
+                      << std::endl;
+        }
+    }
 
     if (horizontal.ny > 1 && horizontal.topology.q2 == Core::HorizontalEdgeTopology::Bounded) {
         bounded_q2_stencils_ = std::make_unique<Core::Boundary::HorizontalBoundaryStencils>(grid_);

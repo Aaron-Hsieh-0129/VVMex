@@ -27,6 +27,7 @@ namespace Dynamics {
 enum class WSolverMethod { TRIDIAGONAL, JACOBI };
 
 class VerticalEllipticSolver;
+class TopAngularMomentum;
 
 class WindSolver {
 public:
@@ -45,6 +46,7 @@ public:
     void solve_w();
     void recover_cartesian_horizontal_wind(); // original solve_uv
     void solve_generalized();
+    void predict_top_angular_momentum(bool coriolis, bool turbulence);
     void initialize_generalized_restart_state(bool canonical_horizontal_state = false);
 
     void relax_2d_batched();
@@ -145,6 +147,7 @@ private:
     std::unique_ptr<Core::Field<3>> mapped_terrain_eta_con_;
 
     std::unique_ptr<HorizontalWindTopologyConstraint> horizontal_wind_constraint_;
+    std::unique_ptr<TopAngularMomentum> top_angular_momentum_;
 
     VVM::Real mapped_inverse_dz_ = VVM::real(0.0);
     VVM::Real mapped_psi_north_ = VVM::real(0.0);

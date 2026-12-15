@@ -1,4 +1,5 @@
 #include "dynamics/solvers/WindSolver.hpp"
+#include "dynamics/solvers/TopAngularMomentum.hpp"
 #include "dynamics/solvers/VerticalEllipticSolver.hpp"
 #include "dynamics/solvers/HorizontalWindTopologyConstraint.hpp"
 #include "dynamics/solvers/GeneralizedWindDiagnostic.hpp"
@@ -8,6 +9,7 @@
 #include "dynamics/operators/StaggeredVectorTransform.hpp"
 
 #include <array>
+#include <cstdio>
 
 namespace VVM::Dynamics {
 namespace {
@@ -209,6 +211,13 @@ WindSolver::initialize_generalized_solver(const int nz) {
 }
 
 void
+WindSolver::predict_top_angular_momentum(bool coriolis, bool turbulence) {
+    if (top_angular_momentum_) {
+        top_angular_momentum_->predict(state_, params_.dz_mid, params_.dt, coriolis, turbulence);
+    }
+}
+
+void
 WindSolver::solve_generalized() {
     const bool initial = !mapped_initialized_;
     const bool q2_periodic =
@@ -226,7 +235,7 @@ WindSolver::solve_generalized() {
 
     // Ordinary channels inherit their incoming circulation. Analytic cases
     // and explicit streamfunction wall values retain their prescribed gauge.
-    if (initial && !q2_periodic && !state_.has_field("rll_psi_north") &&
+    if (initial && !top_angular_momentum_ && !q2_periodic && !state_.has_field("rll_psi_north") &&
         !config_.has_key("dynamics.solver.psi_q2_plus")) {
         horizontal_wind_constraint_->seed_from_physical_wind();
     }
@@ -256,14 +265,19 @@ WindSolver::initialize_generalized_restart_state(bool canonical_horizontal_state
         return;
     }
     initialize_generalized_solver(grid_.get_local_total_points_z());
+    if (top_angular_momentum_) {
+        top_angular_momentum_->restart();
+    }
     if (canonical_horizontal_state) {
         if (bounded_q2_stencils_) {
             bounded_q2_stencils_->fill_contravariant_wind_halos(
                 state_.get_field<3>("u_con"), state_.get_field<3>("v_con"));
         }
-        horizontal_wind_constraint_->seed_from_contravariant_wind();
+        if (!top_angular_momentum_) {
+            horizontal_wind_constraint_->seed_from_contravariant_wind();
+        }
     }
-    else {
+    else if (!top_angular_momentum_) {
         horizontal_wind_constraint_->seed_from_physical_wind();
     }
     mapped_initialized_ = true;
@@ -569,14 +583,26 @@ WindSolver::recover_generalized_horizontal_wind(const bool initial,
                                "topology constraint.");
     }
 
-    // Circulation constraints now operate directly on the recovered
-    // covariant wind.
-    horizontal_wind_constraint_->after_recovery(initial);
+    // Only bounded regular latitude-longitude grids can opt out of the
+    // wall circulation constraint. Keep periodic cycle constraints intact.
+    const bool skip_wall_correction =
+        options.boundary_policy == HorizontalDiagnosticBoundaryPolicy::FreeSlipBoundedQ2 &&
+        grid_.geometry().kind() == Core::Geometry::GeometryKind::RegularLatLon &&
+        !config_.get_value<bool>("dynamics.solver.preserve_wall_circulation", true);
+    if (initial && skip_wall_correction && !top_angular_momentum_ && grid_.get_mpi_rank() == 0) {
+        std::printf("[WindSolver] Wall circulation correction disabled.\n");
+    }
+    if (top_angular_momentum_) {
+        top_angular_momentum_->correct(state_, fields.covariant_q1_wind);
+    }
+    else if (!skip_wall_correction) {
+        horizontal_wind_constraint_->after_recovery(initial);
+    }
 
-    // Cross the Generalized representation boundary only after the topology
-    // correction has been applied.
     commit_generalized_recovered_wind(fields);
-    horizontal_wind_constraint_->correct_canonical_recovered_wind();
+    if (!top_angular_momentum_ && !skip_wall_correction) {
+        horizontal_wind_constraint_->correct_canonical_recovered_wind();
+    }
 
     finalize_generalized_wind(state_.get_field<3>("u"), state_.get_field<3>("v"), terrain);
     if (config_.get_value<bool>("dynamics.forcings.areamn.enable", false)) {
