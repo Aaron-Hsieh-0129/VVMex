@@ -178,6 +178,26 @@
       "description": "NVHPC 25.9",
       "generator": "Unix Makefiles",
       "binaryDir": "${sourceDir}/build",
+      "environment": {
+        "VVM_ROOT": "${sourceDir}",
+        "NVHPC_ROOT": "/work/aaron900129/nvhpc_25_9/Linux_x86_64/25.9",
+        "CUDA_HOME": "$env{NVHPC_ROOT}/cuda/13.0",
+        "CUDA_ROOT": "$env{CUDA_HOME}",
+        "HPCX_HOME": "$env{NVHPC_ROOT}/comm_libs/13.0/hpcx/hpcx-2.24",
+        "PATH": "$env{NVHPC_ROOT}/compilers/bin:$env{CUDA_HOME}/bin:$env{HPCX_HOME}/ompi/bin:/work/aaron900129/VVM_libs/cmake/bin:/work/aaron900129/VVM_libs/gcc11/bin:$penv{PATH}",
+        "LD_LIBRARY_PATH": "/work/aaron900129/VVMex_libs/lib64:/work/aaron900129/VVMex_libs/lib:/work/aaron900129/VVM_libs/kokkos-rdc/lib64:/work/aaron900129/VVM_libs/lib64:/work/aaron900129/VVM_libs/lib:/work/aaron900129/VVM_libs/gcc11/lib64:$env{NVHPC_ROOT}/compilers/lib:$env{NVHPC_ROOT}/math_libs/lib64:$env{CUDA_HOME}/lib64:$env{HPCX_HOME}/ompi/lib:$env{HPCX_HOME}/ucx/lib",
+        "LIBRARY_PATH": "$env{LD_LIBRARY_PATH}",
+        "CPATH": null,
+        "C_INCLUDE_PATH": null,
+        "CPLUS_INCLUDE_PATH": null,
+        "NVHPC_CUDA_HOME": null,
+        "OPAL_PREFIX": null,
+        "NVLOCALRC": null,
+        "OMPI_CC": null,
+        "OMPI_CXX": null,
+        "OMPI_FC": null,
+        "NVCC_WRAPPER_DEFAULT_COMPILER": null
+      },
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release",
         "NVHPC_DIR": "/work/aaron900129/nvhpc_25_9/Linux_x86_64/25.9",
@@ -185,7 +205,7 @@
         "NETCDF_C_DIR": "/work/aaron900129/VVM_libs",
         "NETCDF_Fortran_DIR": "/work/aaron900129/VVM_libs",
         "PNETCDF_DIR": "/work/aaron900129/VVM_libs",
-        "Kokkos_DIR": "/work/aaron900129/VVM_libs",
+        "Kokkos_DIR": "/work/aaron900129/VVM_libs/kokkos-rdc",
         "ADIOS2_DIR": "/work/aaron900129/VVMex_libs",
         "VVM_ENABLE_GPU": "ON",
         "ENABLE_NCCL": "ON",
@@ -437,6 +457,11 @@
     }
   ],
   "buildPresets": [
+    {
+      "name": "nano4",
+      "configurePreset": "nano4",
+      "jobs": 16
+    },
     {
       "name": "gaia-ntu-cpu",
       "displayName": "Build gaia-ntu with NVHPC 26.9 on CPU",
