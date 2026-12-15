@@ -1,6 +1,9 @@
 #include "dynamics/solvers/HorizontalEllipticSolver.hpp"
 
+#include "dynamics/solvers/HorizontalMultigrid.hpp"
+
 #include <cmath>
+#include <cstdio>
 #include <sstream>
 #include <stdexcept>
 
@@ -78,6 +81,9 @@ struct HorizontalPcgWorkspace {
     Reduction<3> moments{"pcg_moments"};
     Reduction<1> centered_source{"pcg_centered_source"};
     Reduction<4> norms[2]{Reduction<4>("pcg_norms_0"), Reduction<4>("pcg_norms_1")};
+    std::unique_ptr<HorizontalMultigrid> mg;
+    Reduction<4> mg_norms[2];
+    int mg_solves = 0;
     Reduction<1> curvature{"pcg_curvature"};
 
     HorizontalPcgWorkspace(const Core::Grid& grid, Core::HaloExchanger& halo, int h, int ny, int nx)
@@ -238,19 +244,58 @@ struct HorizontalPcgWorkspace {
     }
 
     void
+    precondition(const Systems& systems, int slot, const Pair& target) const {
+        const auto input = mg->rhs.views();
+        const auto r = norms[slot];
+        const auto a = rows;
+        const auto dy = grid.geometry().dq2();
+        Kokkos::parallel_for("HorizontalMGSource", interior, KOKKOS_LAMBDA(int j, int i) {
+            for (int k = 0; k < 2; ++k) {
+                input(k, j, i) = a(j, k).fixed || r().value[k][RR] <= target[k]
+                                     ? real(0)
+                                     : dy * dy * systems[k].residual(j, i);
+            }
+        });
+        mg->cycle();
+        const auto z = mg->u->views();
+        Kokkos::parallel_reduce("HorizontalMGNorms",
+            interior,
+            KOKKOS_LAMBDA(int j, int i, Sums<4>& local) {
+                for (int k = 0; k < 2; ++k) {
+                    if (a(j, k).fixed || r().value[k][RR] <= target[k]) {
+                        continue;
+                    }
+                    const double v = z(k, j, i);
+                    local.value[k][RZ] += double(systems[k].residual(j, i)) * v;
+                    local.value[k][SumZ] += v;
+                }
+            },
+            mg_norms[slot]);
+        sum(mg_norms[slot]);
+    }
+
+    void
     step(const Systems& systems,
         int begin,
         int end,
         int iteration,
+        bool multigrid,
         const Pair& target,
         Field& pz,
         Field& pt) const {
         const auto a = rows;
         const auto current = norms[iteration % 2];
         const auto other = norms[1 - iteration % 2];
+        if (multigrid) {
+            precondition(systems, iteration % 2, target);
+        }
+        const auto dots = multigrid ? mg_norms[iteration % 2] : current;
+        const auto previous = multigrid ? mg_norms[1 - iteration % 2] : other;
+        const auto zmg =
+            multigrid ? mg->u->views() : HorizontalMultigrid::Views{residual[0], residual[1]};
         const auto pap = curvature;
         const double count = double(grid.get_global_points_x()) * grid.get_global_points_y();
-        // Project D^-1 r onto the complement of the constant null space.
+        // Project the preconditioned residual onto the complement of the constant null space.
         Kokkos::parallel_for("HorizontalPCGDirection", interior, KOKKOS_LAMBDA(int j, int i) {
             for (int k = begin; k < end; ++k) {
                 const auto& s = systems[k];
@@ -259,10 +304,13 @@ struct HorizontalPcgWorkspace {
                     s.direction(j, i) = real(0);
                     continue;
                 }
-                const double z = double(s.residual(j, i)) * a(j, k).inverse_diagonal;
-                const double mean = s.singular ? n[SumZ] / count : 0;
+                const double z = multigrid ? double(zmg(k, j, i))
+                                           : double(s.residual(j, i)) * a(j, k).inverse_diagonal;
+                const double mean = s.singular ? dots().value[k][SumZ] / count : 0;
                 const double history =
-                    iteration == 0 ? 0 : n[RZ] / other().value[k][RZ] * s.direction(j, i);
+                    iteration == 0
+                        ? 0
+                        : dots().value[k][RZ] / previous().value[k][RZ] * s.direction(j, i);
                 s.direction(j, i) = real(z - mean + history);
             }
         });
@@ -301,7 +349,7 @@ struct HorizontalPcgWorkspace {
                         continue;
                     }
                     const auto& s = systems[k];
-                    const double alpha = n[RZ] / denominator;
+                    const double alpha = dots().value[k][RZ] / denominator;
                     s.solution(j, i) += real(alpha * s.direction(j, i));
                     const Real r = real(s.residual(j, i) - alpha * s.product(j, i));
                     s.residual(j, i) = r;
@@ -342,6 +390,17 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
             grid_.get_local_total_points_x());
     }
     auto& work = *pcg_;
+    if (options.multigrid) {
+        if (kind != GeometryKind::RegularLatLon || !free_slip || !z || !t) {
+            throw std::invalid_argument(
+                "Horizontal multigrid requires the paired free-slip regular_latlon solve.");
+        }
+        if (!work.mg) {
+            work.mg = std::make_unique<HorizontalMultigrid>(grid_, halo_exchanger_);
+            work.mg_norms[0] = Reduction<4>("mg_norms_0");
+            work.mg_norms[1] = Reduction<4>("mg_norms_1");
+        }
+    }
     work.prepare_rows(free_slip);
     const int begin = z ? 0 : 1, end = t ? 2 : 1;
     Systems systems;
@@ -408,18 +467,37 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
             }
         }
         if (converged) {
+            if (options.multigrid && grid_.get_mpi_rank() == 0 &&
+                (++work.mg_solves <= 10 || work.mg_solves % 100 == 0)) {
+                const auto relative = [&](int k) {
+                    const auto* n = initial.value[k];
+                    return n[BB] == 0 ? 0.0 : std::sqrt(n[RR] / n[BB]);
+                };
+                std::printf("[PCG] multigrid solve=%d iterations=%d psi=%.3e chi=%.3e\n",
+                    work.mg_solves,
+                    iterations,
+                    relative(0),
+                    relative(1));
+            }
             if (reset_wall) {
                 refresh();
             }
             return;
         }
 
-        // Converged systems freeze on device. Only poll a few scalars every
-        // eight steps, with no host transfers between the two NCCL reductions.
+        // A V-cycle is much more expensive than a diagonal step. Poll after
+        // each cycle to avoid launching extra cycles once both fields converge.
         for (int step = 0; iterations < options.iterations; ++step) {
-            work.step(systems, begin, end, step, target, scratch_at_z_, scratch_at_t_);
+            work.step(systems,
+                begin,
+                end,
+                step,
+                options.multigrid,
+                target,
+                scratch_at_z_,
+                scratch_at_t_);
             ++iterations;
-            if ((step + 1) % 8 != 0 && iterations < options.iterations) {
+            if (!options.multigrid && (step + 1) % 8 != 0 && iterations < options.iterations) {
                 continue;
             }
             Sums<4> estimate;

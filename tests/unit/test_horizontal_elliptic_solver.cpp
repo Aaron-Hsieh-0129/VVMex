@@ -594,7 +594,7 @@ test_cuda_graph_replay(const Grid& grid, HaloExchanger& halo_exchanger) {
 #endif
 
 void
-test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver) {
+test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver, bool multigrid) {
     using VVM::Real;
     using VVM::real;
     using namespace VVM::Dynamics::Operators;
@@ -614,7 +614,8 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
     const Real pi = real(std::acos(-1.0));
     HorizontalEllipticSolver::Options options;
     options.method = HorizontalEllipticSolver::Method::PCG;
-    options.iterations = 400;
+    options.multigrid = multigrid;
+    options.iterations = multigrid ? 200 : 400;
     options.psi_q2_minus = real(-1);
     options.psi_q2_plus = real(2);
     options.relative_tolerance = sizeof(Real) == sizeof(double) ? 1e-10 : 2e-5;
@@ -685,6 +686,8 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
         }
     }
 
+    // Multigrid is specific to the paired free-slip problem.
+    options.multigrid = false;
     // The converged warm start must also satisfy the independent scalar solve.
     options.iterations = 1;
     solver.solve_at_t(rhs_t, chi, options);
@@ -718,7 +721,11 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
 void
 run_tests(Grid& grid, HaloExchanger& halo_exchanger) {
     HorizontalEllipticSolver solver(grid, halo_exchanger);
-    test_pcg(grid, halo_exchanger, solver);
+    if (grid.geometry().kind() == GeometryKind::RegularLatLon &&
+        grid.horizontal_specification().topology.q2 == HorizontalEdgeTopology::Bounded) {
+        test_pcg(grid, halo_exchanger, solver, true);
+    }
+    test_pcg(grid, halo_exchanger, solver, false);
     test_extrapolated_guess(grid, solver);
     test_staggered_operator_diagonals(grid);
     test_one_iteration(grid, halo_exchanger, solver);

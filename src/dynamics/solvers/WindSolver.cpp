@@ -81,6 +81,13 @@ WindSolver::WindSolver(const Core::Grid& grid,
     if (horizontal_method == "pcg") {
         auto& options = horizontal_elliptic_options_;
         options.method = HorizontalEllipticSolver::Method::PCG;
+        const auto preconditioner =
+            config.get_value<std::string>("dynamics.solver.pcg_preconditioner", "diagonal");
+        if (preconditioner != "diagonal" && preconditioner != "multigrid") {
+            throw std::invalid_argument(
+                "dynamics.solver.pcg_preconditioner must be diagonal or multigrid.");
+        }
+        options.multigrid = preconditioner == "multigrid";
         options.iterations = config.get_value<int>("dynamics.solver.pcg_max_iterations", 4096);
         options.relative_tolerance =
             config.get_value<double>("dynamics.solver.pcg_relative_tolerance",

@@ -802,6 +802,7 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | --- | --- | --- | --- |
 | `w_solver_method` | string | *required* | Vertical velocity solver: `tridiagonal` for the original method, `jacobi` for the 3D-parallel iteration path. |
 | `horizontal_method` | string | `"jacobi"` | Use `"jacobi"` for fixed sweeps or `"pcg"` for residual-controlled 2D Poisson solves on Cartesian and regular latitude–longitude grids. |
+| `pcg_preconditioner` | string | `"diagonal"` | Set to `"multigrid"` for the paired free-slip solve on regular latitude–longitude grids with periodic longitude and bounded latitude. |
 | `pcg_max_iterations` | int | `4096` | Positive iteration limit for PCG at initialization and each time step. |
 | `pcg_relative_tolerance` | real | `1e-8` (double), `1e-4` (single) | Relative L2 residual tolerance for each potential. Must be strictly between zero and one. |
 | `iteration` | int | *required* | Sweep count for horizontal Jacobi and the Cartesian vertical solve. |
@@ -870,10 +871,32 @@ potential and its remaining relative residual. Increase `pcg_max_iterations`
 if the residual is still decreasing. A tolerance below the precision of the
 computed stencil can prevent convergence.
 
-On GPUs, both potentials share a face exchange and two NCCL reductions per
-iteration. A converged potential stops updating independently. The host checks
-progress every eight iterations and at the limit. Adaptive solves run outside
-the fixed-iteration CUDA graphs.
+For a bounded regular latitude–longitude channel, these entries in
+`dynamics.solver` enable a geometric multigrid V-cycle per PCG iteration.
+Keep the vertical solver and prescribed wall values from the case.
+
+```json
+{
+  "horizontal_method": "pcg",
+  "pcg_preconditioner": "multigrid",
+  "pcg_max_iterations": 200,
+  "pcg_relative_tolerance": 1e-8
+}
+```
+
+The example uses double precision. Multigrid halves both horizontal
+dimensions while the tiles divide evenly. When a local tile can no longer
+be halved, the remaining grid must fit within 262,144 cells globally.
+For the 7,680 × 3,840 grid on 8 × 8 ranks, each rank assembles the
+240 × 120 coarse problem and solves the remaining levels locally.
+NCCL builds use device halo transfers and NCCL reductions, including the
+coarse-grid assembly. Other builds use MPI.
+
+The host checks progress after each multigrid cycle or every eight
+diagonal iterations and at the limit. Rank zero reports multigrid iteration
+counts and true relative residuals for the first ten solves and every
+hundredth solve. A converged potential stops updating independently.
+Adaptive solves run outside the fixed-iteration CUDA graphs.
 
 ### `dynamics.forcings.sponge_layer`
 

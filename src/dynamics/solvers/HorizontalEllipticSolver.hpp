@@ -39,6 +39,7 @@ public:
 
         Method method = Method::Jacobi;
         double relative_tolerance = sizeof(Real) == sizeof(double) ? 1e-8 : 1e-4;
+        bool multigrid = false;
     };
 
     HorizontalEllipticSolver(const Core::Grid& grid, Core::HaloExchanger& halo_exchanger);

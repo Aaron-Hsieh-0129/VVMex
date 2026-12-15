@@ -611,10 +611,11 @@ HaloExchanger::exchange_multiple_halos(const std::vector<Field<2>*>& fields, int
     }
 
     const size_t num_fields = fields.size();
-    const int nx_phys = grid_ref_.get_local_physical_points_x();
-    const int ny_phys = grid_ref_.get_local_physical_points_y();
     const int ny = fields[0]->get_mutable_device_data().extent(0);
     const int nx = fields[0]->get_mutable_device_data().extent(1);
+    // Multigrid tiles retain the halo width as the interior shrinks.
+    const int nx_phys = nx - 2 * halo_start_offset;
+    const int ny_phys = ny - 2 * halo_start_offset;
 
     // Strides are the exact packed size, so no padding is sent.
     const size_t stride_x = static_cast<size_t>(h) * ny;
