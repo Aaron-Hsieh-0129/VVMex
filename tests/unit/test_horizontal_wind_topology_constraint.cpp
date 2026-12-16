@@ -68,7 +68,8 @@ struct TemporaryConfig {
     }
 
     std::string
-    write(const std::string& name, const std::string& q2_topology) const {
+    write(const std::string& name, const std::string& q2_topology,
+        bool prescribed_sponge_reference = false) const {
 
         Json config = Json::parse(
             R"({
@@ -101,6 +102,10 @@ struct TemporaryConfig {
         config["constants"]["OMEGA"] = 1.e-4;
         config["dynamics"]["forcings"]["sponge_layer"] = {
             {"enable", true}, {"damp_vort", true}, {"inv_CRAD", 100.0}};
+        if (prescribed_sponge_reference) {
+            config["dynamics"]["forcings"]["sponge_layer"]
+                ["top_angular_momentum_reference_m2_s"] = -2.e7;
+        }
 
         if (q2_topology == "periodic") {
             config["grid"]["horizontal"]["geometry"]["experimental_periodic_latitude"] = true;
@@ -500,7 +505,9 @@ test_top_angular_momentum(const Utils::ConfigurationManager& config, const Core:
     check(3 * mean_r); // diagnostic initialization from the physical wind
     const double base = 1.e-6 * mean_r2;
     const double adv = 1.01e-4 * (mean_r4 / mean_r2 - mean_r2) / 100;
-    const double drag = -base / 100;
+    const double sponge_reference = config.get_value<double>(
+        "dynamics.forcings.sponge_layer.top_angular_momentum_reference_m2_s", 0.);
+    const double drag = (sponge_reference - base) / 100;
     const double stress = -2 * 0.1 * mean_r / 100;
     reset(1);
     prediction.predict(state, dz, dt, true, true);
@@ -708,6 +715,8 @@ main(int argc, char** argv) {
         TemporaryConfig temporary;
 
         const std::string channel = temporary.write("channel", "bounded");
+        const std::string channel_with_reference =
+            temporary.write("channel_with_reference", "bounded", true);
 
         const std::string periodic = temporary.write("periodic", "periodic");
 
@@ -724,12 +733,14 @@ main(int argc, char** argv) {
         run_periodic(periodic, comm, stream);
 
         run_channel(channel, comm, stream);
+        run_channel(channel_with_reference, comm, stream);
 
 #else
 
         run_periodic(periodic);
 
         run_channel(channel);
+        run_channel(channel_with_reference);
 
 #endif
 

@@ -829,8 +829,12 @@ Vertical transport uses Adams–Bashforth 2 with a first-order start, including
 after restart. The model uses the saved winds and rebuilds flux history.
 Vertical turbulent stress and sponge drag use forward Euler. With vorticity
 damping enabled, the circulation relaxes on the lid timescale
-(`inv_CRAD` in seconds) toward the prescribed barotropic jet if present,
-otherwise toward zero relative angular momentum. Thermodynamic damping alone
+(`inv_CRAD` in seconds). Set `top_angular_momentum_reference_m2_s` in
+`dynamics.forcings.sponge_layer` to prescribe the area mean of `r u` that the
+sponge relaxes toward. For an ERA5 case, compute it from the initial top-layer
+eastward wind, with the same area weights as the model, and keep the same
+value on restart. With the key omitted, the reference is the prescribed
+barotropic jet if present and zero otherwise. Thermodynamic damping alone
 does not exert a torque.
 
 The elliptic solve retains its streamfunction boundary values. Before the
@@ -942,6 +946,7 @@ continuing a run that used that profile. Both time settings are in
 | `sponge_layer_base` | real | `-1` | Set explicitly when enabled, in meters at or above the lower boundary and strictly below the physical lid. |
 | `base_timescale_s` | real | `1800` | Positive finite relaxation time at the base for the exponential profile only. |
 | `inv_CRAD` | real | `60` | Positive finite relaxation time at the top. The model takes its reciprocal to compute the rate. |
+| `top_angular_momentum_reference_m2_s` | real | omitted | Finite reference for the area-mean relative axial angular momentum at the top, in m²/s. Applies when top angular momentum prediction and vorticity damping are enabled. |
 
 Both profiles have zero damping below the configured base. The top-boundary
 `zeta` rate is `1 / inv_CRAD` for either profile.

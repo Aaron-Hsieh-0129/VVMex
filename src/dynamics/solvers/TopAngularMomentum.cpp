@@ -1,6 +1,7 @@
 #include "dynamics/solvers/TopAngularMomentum.hpp"
 
 #include <cmath>
+#include <iostream>
 #include <stdexcept>
 
 namespace VVM::Dynamics {
@@ -36,6 +37,19 @@ TopAngularMomentum::TopAngularMomentum(
         }
         drag_ = real(1) / tau;
     }
+    constexpr auto sponge_reference_key =
+        "dynamics.forcings.sponge_layer.top_angular_momentum_reference_m2_s";
+    if (config.has_key(sponge_reference_key)) {
+        const Real reference = config.get_value<Real>(sponge_reference_key);
+        if (!std::isfinite(reference)) {
+            throw std::invalid_argument("Top sponge angular momentum reference must be finite.");
+        }
+        sponge_reference_ = reference;
+        if (drag_ > real(0) && grid_.get_mpi_rank() == 0) {
+            std::cout << "[WindSolver] Top circulation sponge reference_m2_s="
+                      << reference << '\n';
+        }
+    }
 }
 
 void TopAngularMomentum::restart() {
@@ -64,9 +78,10 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
                                : Core::Field<3>::ViewType();
     const auto strain = turbulence ? state.get_field<3>("R_eta").get_device_data()
                                    : Core::Field<3>::ViewType();
-    const bool reference = state.has_field("rll_background_u");
-    const auto background = reference ? state.get_field<2>("rll_background_u").get_device_data()
-                                      : Core::Field<2>::ViewType();
+    const bool use_background = !sponge_reference_ && state.has_field("rll_background_u");
+    const auto background = use_background ? state.get_field<2>("rll_background_u").get_device_data()
+                                           : Core::Field<2>::ViewType();
+    const Real sponge_reference = sponge_reference_.value_or(real(0));
     const Real rotation = coriolis ? omega_ : real(0);
     const Real drag = drag_;
     const auto target = budget_.get_mutable_device_data();
@@ -88,7 +103,9 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
             previous(j, i) = flux;
 
             // Physics is forward Euler. R_eta is physical vertical shear at U.
-            Real torque = -drag * (m - (reference ? r * background(j, i) : real(0)));
+            // A constant reference gives the prescribed area-mean torque.
+            const Real reference = use_background ? r * background(j, i) : sponge_reference;
+            Real torque = -drag * (m - reference);
             if (turbulence) {
                 const Real kface = real(0.25) * (km(t, j, i) + km(t, j, i + 1) +
                                                   km(b, j, i) + km(b, j, i + 1));

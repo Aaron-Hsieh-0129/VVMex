@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include "core/state/State.hpp"
 
 namespace VVM::Dynamics {
@@ -26,6 +28,7 @@ private:
     Core::ScalarView correction_{"top angular momentum correction"};
     Real omega_;
     Real drag_ = real(0);
+    std::optional<Real> sponge_reference_;
     bool have_history_ = false;
     bool pending_ = false;
 };
