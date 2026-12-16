@@ -87,6 +87,14 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
     const auto target = budget_.get_mutable_device_data();
     const auto previous = previous_flux_.get_mutable_device_data();
     const bool ab2 = have_history_;
+    const bool diagnostics = state.has_field("top_aam_adv");
+    const auto output = [&](const char* name) {
+        return diagnostics ? state.get_field<2>(name).get_mutable_device_data()
+                           : Core::Field<2>::ViewType();
+    };
+    const auto adv_out = output("top_aam_adv");
+    const auto sponge_out = output("top_aam_sponge");
+    const auto turb_out = output("top_aam_turb");
     Kokkos::parallel_for("PredictTopAxialMomentum",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
         KOKKOS_LAMBDA(int j, int i) {
@@ -106,10 +114,16 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
             // A constant reference gives the prescribed area-mean torque.
             const Real reference = use_background ? r * background(j, i) : sponge_reference;
             Real torque = -drag * (m - reference);
+            const Real sponge = torque;
             if (turbulence) {
                 const Real kface = real(0.25) * (km(t, j, i) + km(t, j, i + 1) +
                                                   km(b, j, i) + km(b, j, i + 1));
                 torque -= r * face_rho(b) * kface * strain(b, j, i) * inv_mass;
+            }
+            if (diagnostics) {
+                adv_out(j, i) = adv;
+                sponge_out(j, i) = sponge;
+                turb_out(j, i) = torque - sponge;
             }
             target(j, i) = m + dt() * (adv + torque);
         });
@@ -137,11 +151,17 @@ void TopAngularMomentum::correct(Core::State& state, Core::Field<3>& covariant_u
     // Reduce the difference once, on the NCCL stream when enabled.
     state.calculate_horizontal_area_weighted_mean(budget_, correction_);
     const auto delta = correction_;
+    const bool diagnostics = state.has_field("top_aam_du");
+    const auto du = diagnostics ? state.get_field<2>("top_aam_du").get_mutable_device_data()
+                                : Core::Field<2>::ViewType();
     Kokkos::parallel_for("ApplyTopAxialMomentumHarmonic",
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h - 1, h, h}, {t + 1, ny - h, nx - h}),
         KOKKOS_LAMBDA(int k, int j, int i) {
             // Constant covariant increment, physical delta_u = delta / (a cos phi).
             q1(k, j, i) += delta();
+            if (diagnostics && k == t) {
+                du(j, i) = delta() / arm(j, i);
+            }
         });
     pending_ = false;
 }

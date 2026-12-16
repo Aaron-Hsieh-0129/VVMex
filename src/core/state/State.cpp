@@ -130,6 +130,20 @@ State::State(const Utils::ConfigurationManager& config, const Grid& grid)
             "Coriolis parameter on the horizontal grid"});
 
     // 2D field
+    if (config.get_value<bool>("output.top_angular_momentum_diagnostics", false)) {
+        if (!config.get_value<bool>("dynamics.solver.predict_top_angular_momentum", false)) {
+            throw std::invalid_argument("Top angular momentum diagnostics require prediction.");
+        }
+        auto diagnostic = [&](const char* name, const char* units, const char* description) {
+            add_field<2>(name, {ny_total, nx_total},
+                FieldMetadata{GridStaggering::StaggeredX, units, description});
+            Kokkos::deep_copy(get_field<2>(name).get_mutable_device_data(), real(0));
+        };
+        diagnostic("top_aam_adv", "m2 s-2", "Top axial momentum tendency from vertical transport");
+        diagnostic("top_aam_sponge", "m2 s-2", "Top axial momentum tendency from sponge drag");
+        diagnostic("top_aam_turb", "m2 s-2", "Top axial momentum tendency from vertical stress");
+        diagnostic("top_aam_du", "m s-1", "Zonal wind increment applied by top circulation correction");
+    }
     add_field<2>("psi",
         {ny_total, nx_total},
         FieldMetadata{GridStaggering::StaggeredXY,
