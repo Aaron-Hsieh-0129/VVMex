@@ -325,6 +325,16 @@ def main():
         # globalization sidesteps the probe; the runner needs no locale support.
         "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1",
     ]
+    # This runner runs all ranks on one node. HPC-X otherwise initializes
+    # CUDA even for CPU-only tests, contending with GPU builds and simulations.
+    if a.preset == "gaia-ntu-cpu":
+        lines.extend([
+            "OMPI_MCA_pml=ob1",
+            "OMPI_MCA_btl=self,sm",
+            "OMPI_MCA_osc=^ucx",
+            "OMPI_MCA_coll=^hcoll,ucc",
+            "OMPI_MCA_accelerator=null",
+        ])
     for key in ("PYTHONPATH", "LD_LIBRARY_PATH", "VVM_EXTRA_LD_LIBRARY_PATH", "HPCX_HOME",
                 "LIBRARY_PATH", "CMAKE_PREFIX_PATH", "PKG_CONFIG_PATH",
                 "INSTALL_DIR", "NVHPC_ROOT", "CUDA_HOME", "CUDA_ROOT",

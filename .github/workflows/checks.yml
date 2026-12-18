@@ -104,6 +104,9 @@ jobs:
       - name: Test suite switches and runtime policy
         run: python3 tests/scripts/test_cmake_registration.py
 
+      - name: Nightly GPU selection
+        run: python3 tests/scripts/test_nightly_gpus.py
+
       - name: CI approval policy
         run: python3 tests/scripts/test_ci_approval.py
 

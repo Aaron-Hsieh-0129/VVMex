@@ -108,12 +108,22 @@ working tree, since it is a tracked file. Fetching the objects needs no hooks.
   tier can run, since `tests/references_cpu/` has digests for one case. It needs
   4 physical GPUs for the multirank tier and takes about six minutes.
 - **CPU full** — the CPU gate's default, CLEO and multirank tiers, plus BP5.
+  The `gaia-ntu-cpu` runner uses Open MPI shared memory for its single-node
+  tests. Its generated environment disables CUDA acceleration and HPC-X GPU
+  collectives so CPU jobs can run alongside GPU jobs.
 
-Before building, the GPU job waits up to 30 minutes for the selected devices
-(`VVM_TEST_GPUS`, default `0,1,2,3`) to have no active compute processes.
-If simulations still occupy them, it fails with an availability message.
-CTest's GPU resource lock only coordinates tests within that CTest invocation;
-it does not reserve devices against simulations launched outside Actions.
+By default the GPU job waits up to 30 minutes before building for the selected
+devices (`VVM_TEST_GPUS`, default `0,1,2,3`) to become idle.
+
+Set the repository variable `VVMEX_AUTO_SELECT_GPUS=true` to select four idle
+physical GPUs after building, waiting up to two hours. This mode searches all
+visible devices unless restricted. Set `VVM_TEST_GPUS` in the runner
+environment to restrict the search to a list of indices or full GPU UUIDs,
+for example `4,5,6,7`. The list must contain at least four distinct devices
+within `CUDA_VISIBLE_DEVICES` when that variable is set. The job passes the
+selected UUIDs to CTest and its per-rank launcher. If fewer than four devices
+become available, the job fails. CTest's lock cannot reserve devices against
+simulations launched outside Actions.
 
 Measured tier costs on blaze, which is why the split falls where it does. CPU
 figures are at 64 threads per rank:
