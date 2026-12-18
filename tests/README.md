@@ -25,7 +25,7 @@ reconfiguring; CMake remembers flag values in the build directory.
 | --- | --- | --- |
 | `BUILD_TESTS` | OFF | Build and register project tests |
 | `VVM_DETERMINISTIC_FP` | OFF | Match CI arithmetic and shared references. CTest sets seed 1129 for mountain and GPU physics cases. |
-| `VVM_TEST_REGRESSION` | ON | Cartesian baselines, mountain digest, configuration equivalence |
+| `VVM_TEST_REGRESSION` | ON | Cartesian baselines, mountain digest, configuration equivalence, RLL spatial P3 initialization and restart |
 | `VVM_TEST_RLL` | OFF | Barotropic jet and RLL mountain model runs; RLL BP5 history when BP5 is also enabled |
 | `VVM_TEST_RLL_PHYSICS` | OFF | RLL turbulence, surface, and P3 model checks, plus moist P3 chunk equivalence |
 | `VVM_TEST_BP5` | OFF | Direct BP5 unit and integration tests, including multiple ranks |
