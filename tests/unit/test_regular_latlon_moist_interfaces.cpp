@@ -409,13 +409,8 @@ main(int argc, char** argv) {
 
         const auto mass_v = state.get_field<3>("v_mean").get_host_data();
 
-        // Scalar horizontal mass flux follows the canonical generalized-coordinate
-        // contract directly:
-        //
-        //     u_mean = ITYPEU * rho * u^1
-        //     v_mean = ITYPEV * rho * u^2
-        //
-        // No physical U/V intermediate is allowed here.
+        // RLL Takacs transports the diagnosed canonical mass flux. Reapplying
+        // the terrain mask here would break continuity at the marked face.
         const auto canonical_u = state.get_field<3>("u_con").get_host_data();
         const auto canonical_v = state.get_field<3>("v_con").get_host_data();
 
@@ -423,10 +418,12 @@ main(int argc, char** argv) {
 
         const Real expected_active_v = real(2.0) * canonical_v(h, h + 1, h + 1);
 
-        require(mass_u(h, h + 2, h + 3) == real(0.0) &&
+        const Real expected_terrain_u = real(2.0) * canonical_u(h, h + 2, h + 3);
+
+        require(expected_terrain_u != real(0.0) && mass_u(h, h + 2, h + 3) == expected_terrain_u &&
                     mass_u(h, h + 1, h + 1) == expected_active_u &&
                     mass_v(h, h + 1, h + 1) == expected_active_v,
-            "canonical terrain mass-flux construction");
+            "RLL Takacs preserves diagnosed canonical mass flux across terrain");
 
         require(mass_v(h, h - 1, h) == real(0.0) && mass_v(h, ny - h - 1, h) == real(0.0),
             "no normal canonical scalar wall flux");
@@ -777,7 +774,7 @@ main(int argc, char** argv) {
         }
 
         std::cout << "PASS: RLL moist factory, scalar normalization, "
-                     "terrain flux masks, wall fluxes, buoyancy and generalized assembly\n";
+                     "diagnosed mass flux, wall fluxes, buoyancy and generalized assembly\n";
     }
     catch (const std::exception& e) {
         std::cerr << e.what() << '\n';

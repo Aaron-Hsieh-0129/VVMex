@@ -41,7 +41,7 @@ jobs:
       vars.VVMEX_GPU_RUNNER == 'true' &&
       (github.event_name != 'workflow_dispatch' || inputs.tier != 'cpu-full')
     runs-on: [self-hosted, vvmex-gpu]
-    timeout-minutes: 90
+    timeout-minutes: ${{ vars.VVMEX_AUTO_SELECT_GPUS == 'true' && 180 || 90 }}
     env:
       VVM_ROOT: ${{ github.workspace }}
     steps:
@@ -82,6 +82,7 @@ jobs:
       # CTest's RESOURCE_LOCK only coordinates tests in this invocation. It
       # cannot keep a simulation outside Actions from occupying the devices.
       - name: Wait for available test GPUs
+        if: vars.VVMEX_AUTO_SELECT_GPUS != 'true'
         timeout-minutes: 32
         run: |
           set -euo pipefail
@@ -109,12 +110,19 @@ jobs:
 
       - name: Configure
         run: >-
-          cmake --preset "$PRESET" -DBUILD_TESTS=ON
+          cmake --preset "$PRESET" -DBUILD_TESTS=ON -DVVM_DETERMINISTIC_FP=ON
           -DVVM_TEST_BP5=ON -DVVM_TEST_PHYSICS=ON -DVVM_TEST_MULTIRANK=ON
           -DVVM_TEST_CLEO=ON
 
       - name: Build
         run: cmake --build "$BUILD_DIR" -j "$BUILD_JOBS"
+
+      # Pick devices immediately before testing. A build can take long enough
+      # for simulations outside Actions to start or finish.
+      - name: Wait for four idle test GPUs
+        if: vars.VVMEX_AUTO_SELECT_GPUS == 'true'
+        timeout-minutes: 125
+        run: python3 tools/ci/wait_for_gpus.py
 
       # No -j here: on a GPU build every model test takes a RESOURCE_LOCK,
       # because several NCCL ranks per device is unsupported and silently
@@ -177,7 +185,7 @@ jobs:
 
       - name: Configure
         run: >-
-          cmake --preset "$PRESET" -DBUILD_TESTS=ON
+          cmake --preset "$PRESET" -DBUILD_TESTS=ON -DVVM_DETERMINISTIC_FP=ON
           -DVVM_TEST_BP5=ON -DVVM_TEST_MULTIRANK=ON
           -DVVM_TEST_CLEO=ON
           -DVVM_TEST_CPU_THREADS="$TEST_THREADS"

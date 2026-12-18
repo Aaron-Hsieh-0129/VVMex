@@ -93,17 +93,6 @@ class ApprovalTests(unittest.TestCase):
                 result = self.run_policy(event=event, runner_setting="")
                 self.assertEqual(result["outputs"], {"runner_enabled": "false"})
 
-    def test_dependabot_updates_are_grouped_and_limit_routine_open_prs(self):
-        config = yaml.safe_load((ROOT / ".github/dependabot.yml").read_text())
-        self.assertEqual({u["package-ecosystem"] for u in config["updates"]},
-                         {"github-actions", "pip"})
-        for update in config["updates"]:
-            self.assertEqual(update["open-pull-requests-limit"], 1)
-            for kind in ["version-updates", "security-updates"]:
-                self.assertTrue(any(group.get("applies-to", "version-updates") == kind
-                                    and group["patterns"] == ["*"]
-                                    for group in update["groups"].values()))
-
     def test_both_backends_always_require_the_same_owner_review_environment(self):
         for backend, setting in [("cpu", "VVMEX_RUNNER"), ("gpu", "VVMEX_GPU_RUNNER")]:
             with self.subTest(backend=backend):

@@ -31,14 +31,20 @@ function(add_vvm_test TEST_NAME VARS_TO_TEST)
                      ${GPU_WRAP} $<TARGET_FILE:vvm> ${CFG}
              WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
 
-    separate_arguments(VARS_LIST UNIX_COMMAND "${VARS_TO_TEST}")
-
-    add_test(NAME Verify_${TEST_NAME}
-             COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/verify_output.py
-             --baseline ${VVM_BASELINE_DIR}/${TEST_NAME}.h5
-             --test_out ${ODIR}/vvm_output_000001.h5
-             --vars ${VARS_LIST}
-             --tol 1e-6)
+    if(VVM_DETERMINISTIC_FP)
+        add_test(NAME Verify_${TEST_NAME}
+                 COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/check_output.py
+                         --output ${ODIR}/vvm_output_000001.h5
+                         --reference ${VVM_REFERENCE_DIR}/${TEST_NAME}.json)
+    else()
+        separate_arguments(VARS_LIST UNIX_COMMAND "${VARS_TO_TEST}")
+        add_test(NAME Verify_${TEST_NAME}
+                 COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/verify_output.py
+                         --baseline ${VVM_BASELINE_DIR}/${TEST_NAME}.h5
+                         --test_out ${ODIR}/vvm_output_000001.h5
+                         --vars ${VARS_LIST}
+                         --tol 1e-6)
+    endif()
 
     # A hung MPI run has no other way to end: without a timeout ctest waits for
     # it forever, which turns one wedged rank into a stuck unattended suite.
@@ -51,12 +57,14 @@ endfunction()
 # A default_cases case, checked against a stored per-variable digest. Full
 # baselines do not scale here (rcemip output is ~1 GB), so check_output.py
 # compares SHA-256 digests instead. A reference can self-declare canonical
-# float32 narrowing when cross-machine FP64 low bits are not portable. RCEMIP's
-# six wind/vorticity fields also have whole-field bounded roundoff digests for
-# FP32 rounding midpoints; see docs/developer-guides/reproducibility.md.
+# float32 narrowing when cross-machine FP64 low bits are not portable, as in
+# RCEMIP. See docs/developer-guides/reproducibility.md.
 #   add_case_test(<case> <ranks> <label>)   label "" => default tier
 function(add_case_test CASE_NAME RANKS LABEL)
     set(EXTRA_CFG_ARGS ${ARGN})
+    if(VVM_DETERMINISTIC_FP)
+        list(APPEND EXTRA_CFG_ARGS --random-seed 1129)
+    endif()
     if(LABEL STREQUAL "")
         set(TAG ${CASE_NAME})
     else()
@@ -72,10 +80,12 @@ function(add_case_test CASE_NAME RANKS LABEL)
                      --seconds ${VVM_TEST_SECONDS} ${EXTRA_CFG_ARGS}
              WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
 
+    # Resolve relative NetCDF inputs against the same checkout as the case
+    # config and reference, even when VVM_ROOT points to a shared installation.
     add_test(NAME Run_${TAG}
              COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${RANKS} ${VVM_MPI_BIND_ARGS}
                      ${GPU_WRAP} $<TARGET_FILE:vvm> ${CFG}
-             WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
+             WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}")
 
     add_test(NAME Verify_${TAG}
              COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/check_output.py
@@ -92,12 +102,15 @@ function(add_case_test CASE_NAME RANKS LABEL)
     endif()
 endfunction()
 
-# Same case at two rank counts, compared against each other. No stored reference:
-# the assertion is that the answer does not depend on the decomposition. 4 ranks
-# gives a 2-D (2x2) split, which is what exposes index bugs -- 2 ranks splits one
-# direction only and misses them.
+# Compare two decompositions directly, without a stored reference.
 function(add_rank_invariance_test CASE_NAME RANKS)
+    cmake_parse_arguments(PAIR "AFFINE" "" "" ${ARGN})
     set(TAG multirank_${CASE_NAME})
+    set(seconds ${VVM_TEST_SECONDS})
+    if(PAIR_AFFINE)
+        set(TAG multirank_affine_${CASE_NAME})
+        set(seconds 2)
+    endif()
     set(CFG1 ${CMAKE_BINARY_DIR}/test_configs/${TAG}_r1.json)
     set(CFGN ${CMAKE_BINARY_DIR}/test_configs/${TAG}_r${RANKS}.json)
     set(ODIR1 ${CMAKE_BINARY_DIR}/testing_output_${TAG}_r1)
@@ -108,7 +121,7 @@ function(add_rank_invariance_test CASE_NAME RANKS)
                      -DPY=${Python3_EXECUTABLE} -DSCRIPT=${TEST_DIR}/scripts/make_test_config.py
                      -DCASE=${CASE_NAME} -DSRC=${CASE_DIR}
                      -DCFG1=${CFG1} -DCFGN=${CFGN} -DODIR1=${ODIR1} -DODIRN=${ODIRN}
-                     -DSECONDS=${VVM_TEST_SECONDS}
+                     -DSECONDS=${seconds} -DAFFINE=${PAIR_AFFINE}
                      -P ${TEST_DIR}/scripts/prep_pair.cmake
              WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
 

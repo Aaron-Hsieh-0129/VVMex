@@ -15,12 +15,11 @@ provide the JSON path as the first non-option argument.
 | *required* | The key must be present. The run stops at startup with `Configuration error: Key '<path>' not found.` |
 | a value | The key is optional and this is what the code uses when it is absent. |
 
-Four things about how the file is parsed are worth knowing before you edit one:
-
-- **Keys are looked up by dotted path, not validated as a schema.** A key the model does not know is simply never read.
-- **A misspelled optional key is therefore silent.** `"enable_p3"` written as `"enable_P3"` leaves P3 off and prints no warning. When a setting appears to have no effect, check the spelling and nesting against this page first.
-- **The one exception is `output.bp5`,** which rejects unknown keys and invalid values outright, and cross-checks every resolved setting across all compute ranks before opening the dataset.
-- **Keys starting with `__` or `_` are inline comments** for humans and are never read.
+Keys are case-sensitive. A typo in an optional key can silently select its
+default. Some sections validate values and combinations at startup, including
+grid geometry, solver settings and BP5 options. Names beginning with `__` are
+a convention for annotations in the examples. Avoid adding annotations inside
+strict option objects or maps of variables and tendencies.
 
 Types are `int`, `real` (double, or float in a single-precision build), `bool`, `string`, `list`, or `object`.
 
@@ -28,14 +27,14 @@ Types are `int`, `real` (double, or float in a single-precision build), `bool`, 
 
 | Argument | Meaning |
 | -------- | ------- |
-| `path/to/config.json` | Optional. If present as the first non-flag argument, selects the configuration file. Flags such as `--io-tasks` are skipped when resolving this path. |
+| `path/to/config.json` | Required for a direct model run. Use `-c path/to/config.json` with `submit.py`. |
 | `--io-tasks N` | Reserve **N** MPI ranks for asynchronous I/O. Only meaningful with `output.engine = "SST"`; see [Output](output.md). |
 
 Example:
 
 ```bash
 cd $VVM_ROOT
-./submit.py -c /path/to/my_run.json --compute 1 --local
+./submit.py --preset gaia-ntu -c /path/to/my_run.json --compute 1 --local
 
 # Advanced direct MPI only
 mpirun -np 1 ./build/vvm /path/to/my_run.json
@@ -67,13 +66,10 @@ fields:
 cp rundata/input_configs/default_cases/advection_u.json my_case.json
 ```
 
-Then replace the top-level blocks below in `my_case.json` as needed. Each block
-is valid JSON and can be copied directly; it uses documented defaults wherever
-a default exists. Required settings have no model default, so the starter values
-for those keys are intentionally small and should be changed for the experiment.
-
-The reference tables remain the complete source for every supported key,
-constraint, and engine-specific behavior.
+Merge each example into the matching section of your case. For instance,
+copying a `dynamics.solver` example should preserve the existing
+`dynamics.prognostic_variables`. For regular latitude–longitude (RLL)
+experiments, start with the [RLL cases](#regular-latitude-longitude-cases).
 
 ## Default-case inputs
 
@@ -95,7 +91,62 @@ For the complete case list and generation notes, see [Default cases](../examples
 
 ## `grid`
 
-Global mesh, halo width, horizontal boundary behavior, and vertical coordinate construction.
+### Structured grid
+
+The horizontal and vertical blocks are resolved independently. When
+`grid.horizontal` exists, it supplies **all** horizontal settings. When
+`grid.vertical` exists, it supplies **all** vertical settings. A missing
+required key inside a block fails validation even if the corresponding
+flat key exists. You can migrate one block at a time.
+
+This example uses the 1536 × 768 stretched RLL terrain grid. Pair it with
+the [profile and terrain inputs](#regular-latitude-longitude-cases) below.
+
+```json
+{
+  "grid": {
+    "horizontal": {
+      "nx": 1536, "ny": 768, "n_halo_cells": 2,
+      "geometry": {
+        "kind": "regular_latlon",
+        "earth_radius_m": 6371220.0,
+        "longitude_bounds_deg": [-180.0, 180.0],
+        "latitude_bounds_deg": [-85.0, 85.0]
+      },
+      "topology": { "q1": "periodic", "q2": "bounded" }
+    },
+    "vertical": { "nz": 47, "type": "default", "dz": 500.0, "dz1": 100.0 }
+  }
+}
+```
+
+| Path under `grid` | Values and constraints |
+| --- | --- |
+| `horizontal.nx`, `horizontal.ny`, `vertical.nz` | Positive global cell counts, excluding halos. Each decomposed direction must leave at least a halo width per rank. |
+| `horizontal.n_halo_cells` | At least 2 for Takacs, at least 3 for WENO5 tracers. |
+| `horizontal.topology.q1`, `horizontal.topology.q2` | Both required. Choose `periodic` or `bounded`. Mapped grids require periodic `q1`. |
+| `horizontal.geometry.kind` | `cartesian`, `regular_latlon` or `affine`. The parser rejects `cubed_sphere` as unimplemented. |
+| `horizontal.geometry.fix_lonlat` | Defaults to `false`. Keep it false on RLL to derive coordinates from the grid. |
+| `vertical.type` | Defaults to `default`. Also accepts `taiwanvvm` and `rcemip`. |
+| `vertical.dz`, `vertical.dz1` | Positive finite spacings in meters. Use `dz1 == dz` for uniform default levels, `dz1 < dz` for stretched default or TaiwanVVM levels. |
+| `vertical.rcemip_grid_data_path` | Supply a nonempty grid-data path for structured `rcemip` grids. |
+
+Choose the remaining keys inside `horizontal.geometry` by grid type.
+
+- **Cartesian** grids require positive `dx` and `dy` in meters.
+- **Regular latitude–longitude** grids require a positive `earth_radius_m` and
+  increasing pairs of cell-edge bounds in degrees. Longitude spans at most
+  360°. Latitude bounds and halo points must lie strictly between the poles.
+  Divide each span by its cell count for angular spacing. A shorter periodic
+  longitude span represents a repeating sector.
+- **Affine** grids require positive `dq1`, `dq2` and a row-major four-number
+  `basis` with positive determinant. `reference_longitude_deg` and
+  `reference_latitude_deg` both default to zero.
+
+### Flat Cartesian grid
+
+Most default cases use this layout. These keys apply when the corresponding
+structured block is absent.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -104,7 +155,7 @@ Global mesh, halo width, horizontal boundary behavior, and vertical coordinate c
 | `dx`, `dy` | real | *required* | Horizontal grid spacing in meters. Uniform. |
 | `dz` | real | *required* | Nominal vertical spacing in meters. |
 | `dz1` | real | *required* | Spacing of the stretched lower layers. With `dz1 < dz` the vertical grid is stretched from `dz1` near the surface toward `dz` aloft; `dz1 == dz` gives a uniform column. |
-| `boundary_condition.x` | string | `"periodic"` | Lateral boundary type in x: `periodic` or `zero_gradient`. Anything other than `zero_gradient` is treated as `periodic`, so a typo silently gives you a periodic boundary. |
+| `boundary_condition.x` | string | `"periodic"` | Choose `periodic`, `zero_gradient` or `bounded`. The last two select a bounded edge. Other values are rejected. |
 | `boundary_condition.y` | string | `"periodic"` | Same, in y. |
 | `fix_lonlat` | bool | `false` | Fixed longitude/latitude handling for Taiwan-oriented real-case inputs. |
 | `vertical_coordinate_type` | string | `"default"` | `default`, `taiwanvvm`, or `rcemip`. Selects how `z_up`/`z_mid` are built, how the profile is interpolated, and the output coordinate convention. |
@@ -137,12 +188,18 @@ Copy and edit this starter grid:
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `total_time_s` | real | *required* | Total simulated time in seconds. |
-| `dt_s` | real | *required* | Model time step in seconds. Several physics frequencies must be divisible by this value. |
-| `output_interval_s` | real | *required* | Output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
-| `idealized_test` | string | `"none"` | Built-in dynamics test: `none`, `advection_u`, `advection_v`, `advection_w`, `stretching`, `twisting`, or `2dbubble`. |
+| `total_time_s` | real | *required* | Nonnegative end time in elapsed simulation seconds, including time before a restart. |
+| `dt_s` | real | *required* | Positive model time step in seconds. Several physics frequencies must be divisible by this value. |
+| `output_interval_s` | real | *required* | Positive output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
+| `idealized_test` | string | `"none"` | Selects initialization and, for the dynamics benchmarks, whether to diagnose winds. |
 
-Setting `idealized_test` to anything but `none` replaces normal initialization with the test's analytic state and disables the spatial NetCDF read. For production-like runs, keep it `none`.
+| Mode | Inputs |
+| --- | --- |
+| `none` | Text sounding and spatial NetCDF. Both are needed on restart as well. |
+| `advection_u`, `advection_v`, `advection_w`, `stretching`, `twisting` | Prescribed dynamics with the wind solver disabled. Retain the case's input files when specified. |
+| `2dbubble` | Warm bubble with wind diagnosis enabled. |
+| `gaussian_mountain` | Cartesian text profile with analytic terrain. Omit the spatial file and disable restart. |
+| `barotropic_jet`, `rll_mountain` | See [RLL cases](#regular-latitude-longitude-cases) for analytic and profile-backed configurations. |
 
 Copy and edit these small-run values:
 
@@ -161,12 +218,17 @@ Copy and edit these small-run values:
 
 The one-dimensional sounding/profile and optional initial perturbations.
 
-A run with `simulation.idealized_test: "none"` — that is, any real case — **must** supply `initial_conditions.format` (which must be `txt`), `initial_conditions.source_file`, and `netcdf_reader.source_file`; the run stops at startup otherwise. Built-in idealized tests build their own state and may omit all three.
+For `simulation.idealized_test = "none"`, set `format` to `txt` and provide
+both `initial_conditions.source_file` and `netcdf_reader.source_file`.
+Other modes have the input rules in the table above.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `format` | string | *required unless idealized* | `txt` or `netcdf`; any other value is rejected. `txt` reads a sounding through `TxtReader`. |
 | `source_file` | string | *required unless idealized* | Path to the profile used to initialize pressure, thermodynamics, and winds. Required whenever `format` is `txt`. |
+| `diagnose_wind_from_vorticity` | bool | `false` | Diagnose initial winds when the wind solver is active. Mapped grids do this automatically except when importing 3-D RLL winds. |
+| `gaussian_mountain.height_m`, `.half_width_m` | real | `800`, `2000` | Positive peak height and width in meters. Leave at least two atmospheric levels above the peak. |
+| `gaussian_mountain.center_x_m` | real | half the domain length | Horizontal center of Cartesian terrain in meters. |
 | `perturbation` | string | `"none"` | Initial perturbation preset: `none`, `2dbubble`, or `3dbubble`. Skipped entirely when `restart.enable` is true. |
 | `constant_upper_wind.enable` | bool | `false` | Hold winds above `pressure_threshold_Pa` constant while reading the text profile. |
 | `constant_upper_wind.pressure_threshold_Pa` | real | `25000.0` | Pressure threshold for that handling. |
@@ -217,6 +279,89 @@ profile path:
 }
 ```
 
+### Regular latitude-longitude cases
+
+For a complete analytic case copy `tests/configs/barotropic_jet_case1.json`
+or `tests/configs/rll_mountain.json`. Both modes require `regular_latlon`,
+`nx >= 8`, `ny >= 4`, periodic longitude and normally bounded latitude.
+Use uniform `default` levels with `nz >= 3` for the jet and `nz >= 8` for
+mountains. With NetCDF terrain, a text sounding or a 3-D NetCDF atmosphere also
+supports stretched `default` levels.
+
+| Key under `initial_conditions` | Meaning |
+| --- | --- |
+| `barotropic_jet.case` | Select 1 or 2. Omit for a 3-D NetCDF atmosphere. |
+| `barotropic_jet.jet_scale`, `.perturbation_scale` | Each defaults to 1. Choose 1 to include or 0 to remove that component. |
+| `rll_mountain.terrain_source` | `analytic` by default. Select `netcdf` for spatial terrain. Omit the entire mountain block for a flat jet. |
+| `rll_mountain.height_m`, `.half_width_m` | Required for analytic terrain. Height ranges from zero to `(nz - n_halo_cells - 3) * dz`. Three positive half-widths must fit strictly inside each latitude wall from the center. |
+| `rll_mountain.center_longitude_deg`, `.center_latitude_deg` | Default to the domain midpoint. |
+| `rll_mountain.zonal_flow`, `.u0_m_s` | Set `zonal_flow` to true for `u = u0 * cos(latitude)`. Defaults are `false` and 20 m/s. |
+| `rll_mountain.jet_center_latitude_deg` | Shift the prescribed jet when `zonal_flow` is false. Its full extent must fit inside the latitude walls. |
+
+For experimental periodic latitude, set `topology.q2` to `periodic` and
+`geometry.experimental_periodic_latitude` to true under `grid.horizontal`.
+This requires `rll_mountain`, `zonal_flow: true` and `perturbation_scale: 0`.
+
+The following **partial configuration** uses the stretched grid above.
+Replace the spatial path with a matching terrain file. The text profile
+supplies the reference atmosphere and the NetCDF file supplies the surface.
+
+```json
+{
+  "simulation": {
+    "idealized_test": "rll_mountain", "dt_s": 10.0,
+    "total_time_s": 25920000.0, "output_interval_s": 3600.0
+  },
+  "initial_conditions": {
+    "format": "txt",
+    "source_file": "./rundata/initial_conditions/profiles/default_cases/RCEMIP_VVM_300k_init.txt",
+    "barotropic_jet": { "case": 1, "jet_scale": 0, "perturbation_scale": 0 },
+    "rll_mountain": { "terrain_source": "netcdf", "zonal_flow": true, "u0_m_s": 0 }
+  },
+  "netcdf_reader": {
+    "source_file": "./rundata/initial_conditions/spatial/rll_global_annual_soil_mpas_land.nc",
+    "Tg_source": "netcdf",
+    "variables_to_read": {
+      "2d": [
+        "topo", "sea_land_ice_mask", "vegtype", "soiltype", "slopetype",
+        "Tg", "albedo", "gvf", "lai", "shdmax", "shdmin",
+        "st1", "st2", "st3", "st4", "sm1", "sm2", "sm3", "sm4",
+        "sl1", "sl2", "sl3", "sl4"
+      ]
+    }
+  }
+}
+```
+
+For these two RLL modes, use the following rules when merging the blocks.
+
+- A dry analytic case omits external input files. For a text sounding,
+  set `initial_conditions.format` to `txt` and supply `initial_conditions.source_file`.
+  Only the `2d` spatial input group is available with a sounding.
+- To import a 3-D atmosphere, use bounded latitude, set both
+  `initial_conditions.format` and `initial_conditions.rll_mountain.terrain_source`
+  to `netcdf` and specify only `netcdf_reader.source_file`. Under
+  `netcdf_reader.variables_to_read`, include `thbar` and `qvbar` in `1d`,
+  `topo` in `2d`, and `th`, `qv`, `u`, `v` and `w` in `3d` (nz, ny, nx).
+  The initial vorticity is diagnosed from the imported staggered winds.
+- For either input method, omit `lon` and `lat`. Include `topo` with units
+  `grid` only for NetCDF terrain, where it is mandatory. Keep
+  `reapply_spatial_initial_conditions` false with NetCDF terrain.
+- Each `topo` value is an integer vertical index. Zero means flat. Nonzero
+  indices run from `n_halo_cells - 1` to `nz - 3` inclusive. Use
+  `rll_terrain_height` for terrain elevation in meters.
+- Configure [the mapped solver](#dynamicssolver). Enable advection,
+  stretching and twisting for each of `xi`, `eta`, `zeta`. A rotating
+  mountain (`constants.OMEGA != 0`) also requires Coriolis on all three.
+  Use `Takacs` and `AdamsBashforth2`. Profile-backed mountains allow
+  buoyancy on `xi` and `eta`, including `ForwardEuler` buoyancy.
+- A profile requires `th` and `qv` advection. Use only Takacs advection
+  with AdamsBashforth2 for those scalars and P3 scalars. Omit
+  `dynamics.tracers` entirely. Disable area-mean and lateral nudging.
+  Radiation, sponge damping and random perturbations require a profile.
+- HDF5 works in both modes. Mountains also support BP5. SST requires
+  a profile-backed mountain and dedicated I/O ranks.
+
 ## `netcdf_reader`
 
 Spatial two-dimensional fields such as longitude, latitude, topography, land mask, vegetation, soil, and surface parameters.
@@ -229,7 +374,17 @@ Spatial two-dimensional fields such as longitude, latitude, topography, land mas
 | `variables_to_read.2d` | list | *(empty)* | 2-D variables to read. Typically `lon`, `lat`, `topo`, `sea_land_ice_mask`, `vegtype`, `soiltype`, `slopetype`, `Tg`, `albedo`, `gvf`, `lai`, `shdmax`, `shdmin`. |
 | `variables_to_read.3d` | list | *(empty)* | 3-D variables to read. Enabled tracers and their `_source` fields are always appended to this list, whether or not it is given. |
 
-Every listed variable must exist in the file — a missing one is an error, not a warning. The default spatial NetCDF files can be generated with `tools/generate_init_nc.py`. For Taiwan-style cases, generate or prepare the file before submission; see [TaiwanVVM example](../examples/taiwan-vvm.md).
+Check that `nx`, `ny` and `nz` match the global grid. Missing input variables
+are errors for ordinary runs, NetCDF terrain on RLL and restart reads. Some
+idealized cases warn and skip missing optional inputs.
+
+For Noah, include `sea_land_ice_mask` and any supplied soil layers in
+`variables_to_read.2d`. The model registers the mask before the spatial read.
+`st1` through `st4` are soil temperatures in kelvin. Each unread or zero
+layer takes its local `Tg`. The corresponding `sm1`–`sm4` and `sl1`–`sl4`
+fields hold total and liquid volumetric soil moisture.
+
+The default spatial NetCDF files can be generated with `tools/generate_init_nc.py`. For Taiwan-style cases, generate or prepare the file before submission; see [TaiwanVVM example](../examples/taiwan-vvm.md).
 
 For the small default cases, this is the matching spatial-input block. Remove
 fields from the list when the file does not contain them:
@@ -261,17 +416,52 @@ Whether the model initializes prognostic fields from an existing output file.
 | `file_interval_s` | real | `3600.0` | Seconds represented by one numbered output index. Consulted only when `allow_filename_time_fallback` is true. |
 | `ignore_stored_step` | bool | `false` | Discard the `model_step` stored in the file and re-derive the step from `simulation.dt_s`. Use when `dt` was deliberately changed on restart. |
 | `step_index` | int | `-1` | **BP5 only.** Which ADIOS2 step of the `.bp` dataset to resume from; `-1` is the last one written. An `.h5` file holds a single time, so this key has no meaning there. |
-| `variables_to_read.1d` | list | *(none)* | Explicit 1-D restart variable list. |
-| `variables_to_read.2d` | list | *(none)* | Explicit 2-D restart variable list. |
-| `variables_to_read.3d` | list | inferred | Explicit 3-D restart variable list. See below for how it is inferred. |
+| `variables_to_read.1d`, `.2d`, `.3d` | list | empty | Extra registered fields to restore, in addition to the inferred state. |
 
-If no explicit `restart.variables_to_read.3d` is supplied, the reader (HDF5 or BP5 — they share this selection) selects prognostic variables from `dynamics.prognostic_variables` and filters them through `output.fields_to_output`. That means fields needed after restart should either be listed explicitly under `restart.variables_to_read` or be included in `output.fields_to_output`.
+### Choosing restart fields
 
-When restart is enabled, the restart state replaces the normal perturbation initialization.
+Set `output.restart_capable` to `true` **on the run producing the checkpoint**
+and write the full domain. Keep `output.fields_to_output` for the diagnostics
+you want. The writers add the following fields when registered, once per name.
+The readers infer required state from the current model configuration even if
+the resumed run writes a smaller list of diagnostics.
+
+| Active component | State retained for restart |
+| --- | --- |
+| Dynamics | Prognostic variables, enabled tracers, `u`, `v`, `w` and wind solver history |
+| P3 | Hydrometeor variables, `precip_liq_surf_mass` and `precip_ice_surf_mass` |
+| RRTMGP | `net_heating` and the four surface radiative fluxes |
+| Surface | `VEN2D`, `sfc_flux_th`, `sfc_flux_qv`, `sfc_flux_u`, `sfc_flux_v` |
+| Noah | `Tg`, soil temperature and moisture, canopy and snow state, heat fluxes and surface exchange parameters |
+
+**Surface runs always write `VEN2D`**, even with the default
+`restart_capable: false`. It holds the drag coefficient used between surface
+updates. The solver also stores `psi`, `psinm1`, `chi`, `chinm1`, `W3DNM1`
+and, on mapped grids, `xi_con`, `eta_con`, `u_con`, `v_con` under
+`restart/` unless explicitly requested as history fields. HDF5, SST-to-HDF5
+and BP5 use the same selection.
+
+For example, merge these settings into the **source** run's output block:
+
+```json
+{
+  "output": {
+    "restart_capable": true,
+    "precision": "native",
+    "fields_to_output": ["th", "qv", "topo"]
+  }
+}
+```
+
+Keep the input profile and spatial file available for initialization on
+restart. The checkpoint then restores the evolving state. For an older
+surface checkpoint, verify that `VEN2D` exists before resuming. The reader
+requires its saved value. Adding a field name to the resumed run cannot
+recover data missing from the source file.
 
 ### How the restart time and step are recovered
 
-The simulation clock comes from metadata stored **inside** the restart file, never from its name. Renaming a restart file does not change the time it resumes from. Output files carry two scalars for this:
+By default the simulation clock comes from metadata stored **inside** the restart file. Output files carry two scalars for this:
 
 | Variable | Meaning |
 | --- | ---- |
@@ -416,8 +606,8 @@ writing the restart step twice.
 For every restart:
 
 - `total_time_s` is the absolute end time, not time to add after restarting.
-- Required restart fields must exist in the source. Keep them in
-  `output.fields_to_output`, or set `restart.variables_to_read` explicitly.
+- Required restart fields must exist in the source. Enable `output.restart_capable`
+  on the producing run to include the inferred state.
 - The first step uses first-order history initialization because AB2 tendency
   history is not stored, so a restart is not bit-for-bit identical to an
   uninterrupted run.
@@ -432,8 +622,9 @@ ADIOS2 output, field selection, and optional subsetting. Engine trade-offs and s
 | `output_filename_prefix` | string | *required* | Base name for the files, the `.bp` dataset, or the SST stream. |
 | `engine` | string | `"HDF5"` | `HDF5` (one file per output time), `SST` (streams to dedicated I/O ranks), or `BP5` (one multi-step `.bp` dataset written directly by compute ranks). |
 | `fields_to_output` | list | *required* | Ordered list of state fields to write. A name the run never registered is skipped with a message; on HDF5 and SST a name that is not a known optional field either is an error, so typos are still caught. Must be non-empty and duplicate-free for BP5. |
-| `precision` | string | `"native"` | On-disk float type for **field data only**, on every engine: `native` (follows `VVM::Real`), `float32`/`float`/`single`, or `float64`/`double`. Case-insensitive. Clocks and coordinates always stay `VVM::Real`. Narrowing output narrows what a later restart recovers, on whichever engine produced the restart source. |
-| `output_initial_step` | bool | `true` | Write step 0 before the first model step. |
+| `precision` | string | `"native"` | On-disk float type for **field data only**, on every engine: `native` (follows `VVM::Real`), `float32`/`float`/`single`, or `float64`/`double`. Case-insensitive. Coordinates retain model precision. The restart clock stores double seconds and a 64-bit step. Narrowing output narrows what a later restart recovers, on whichever engine produced the restart source. |
+| `restart_capable` | bool | `false` | Add the [inferred restart fields](#choosing-restart-fields) to each output. Use full grid bounds for a checkpoint. |
+| `output_initial_step` | bool | `true` | Write the initialized state before advancing, including the restored time on restart. |
 | `output_grid.x_start`, `.y_start`, `.z_start` | int | `0` | Inclusive lower index bound per direction. |
 | `output_grid.x_end`, `.y_end`, `.z_end` | int | `-1` | Inclusive upper index bound; `-1` means "to the end". Halo cells are never written. |
 
@@ -503,10 +694,12 @@ For SST, replace the HDF5 `output` block with this one and launch with
 The shared configuration for HDF5, SST-to-HDF5, and BP5 output is:
 
 ```json
-"compression": {
-  "enabled": false,
-  "level": 1,
-  "minimum_bytes": 1048576
+{
+  "compression": {
+    "enabled": false,
+    "level": 1,
+    "minimum_bytes": 1048576
+  }
 }
 ```
 
@@ -606,7 +799,7 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | Dynamics | `u`, `v`, `w`, `th`, `xi`, `eta`, `zeta` |
 | Moisture/P3 | `qv`, `qc`, `qr`, `qi`, `qm`, `nc`, `nr`, `ni`, `bm` |
 | Radiation | `sw_heating`, `lw_heating`, `swdn`, `lwdn`, `lwup`, `swup_toa`, `swdn_toa`, `lwup_toa`, `lwdn_toa`, `swup_sfc`, `swdn_sfc`, `lwup_sfc`, `lwdn_sfc` |
-| Surface/land | `Tg`, `sfc_flux_th`, `sfc_flux_qv`, `sfc_flux_u`, `sfc_flux_v`, `le`, `hfx`, `st1`, `st2`, `st3`, `st4`, `gfx`, `topo` |
+| Surface/land | `Tg`, `VEN2D`, `sfc_flux_th`, `sfc_flux_qv`, `sfc_flux_u`, `sfc_flux_v`, `le`, `hfx`, `st1`, `st2`, `st3`, `st4`, `sm1`–`sm4`, `sl1`–`sl4`, `gfx`, `topo` |
 
 ## `dynamics`
 
@@ -615,11 +808,67 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `w_solver_method` | string | *required* | Vertical velocity solver: `tridiagonal` for the original method, `jacobi` for the 3D-parallel iteration path. |
-| `iteration` | int | *required* | Fixed iteration count for the iterative solver path. |
-| `WRXMU` | real | *required* | Relaxation/control parameter used by the wind solver. |
+| `horizontal_method` | string | `"jacobi"` | Use `"jacobi"` for fixed sweeps or `"pcg"` for residual-controlled 2D Poisson solves on Cartesian and regular latitude–longitude grids. |
+| `preserve_wall_circulation` | bool | `true` | On bounded regular latitude–longitude grids, set this to `false` to skip the wall circulation correction after wind recovery. Wall boundary conditions and periodic circulation constraints remain unchanged. |
+| `predict_top_angular_momentum` | bool | `false` | Predict the top-layer axial angular momentum on a regular latitude–longitude grid with periodic longitude and bounded latitude. This replaces the wall circulation constraint. |
+| `pcg_preconditioner` | string | `"diagonal"` | Set to `"multigrid"` for the paired free-slip solve on regular latitude–longitude grids with periodic longitude and bounded latitude. |
+| `pcg_max_iterations` | int | `4096` | Positive iteration limit for PCG at initialization and each time step. |
+| `pcg_relative_tolerance` | real | `1e-8` (double), `1e-4` (single) | Relative L2 residual tolerance for each potential. Must be strictly between zero and one. |
+| `iteration` | int | *required* | Sweep count for horizontal Jacobi and the Cartesian vertical solve. |
+| `WRXMU` | real | *required* | Relaxation parameter for the vertical solver and horizontal Jacobi. With horizontal PCG it applies only to the vertical solver. Both PCG and its multigrid preconditioner use the unshifted horizontal operator. |
+| `initial_iterations` | int | *required for mapped solves* | Positive horizontal Jacobi sweep count for the first wind diagnosis. |
+| `vertical_iterations` | int | *required for mapped solves* | Positive iteration count for the mapped vertical solve. |
+| `psi_q2_plus` | real | derived | Prescribes the upper `q2` wall streamfunction in a mapped channel. The analytic RLL initializer supplies its own wall value. |
 
-The solver settings are required. This is the small-case starting point used by
-the shipped examples:
+To use the prognostic circulation, set `predict_top_angular_momentum` to
+`true`, omit `preserve_wall_circulation` or set it to `false`, and leave
+`dynamics.forcings.areamn.enable` off. Explicitly requesting both constraints
+is an error. The default behavior of existing configurations is unchanged.
+
+The predicted quantity is the area mean of the top zonal covariant wind
+`r u`, where `r = a cos(latitude)`. The planetary contribution to the layer
+integral is constant, but the vertical mass flux carries `r u + OMEGA r²`
+when Coriolis is enabled. Only the lower face of the top layer exchanges
+mass. The implementation assumes horizontally uniform reference density,
+an unobstructed top layer, and no net lateral or lid torque.
+
+Vertical transport uses Adams–Bashforth 2 with a first-order start, including
+after restart. The model uses the saved winds and rebuilds flux history.
+Vertical turbulent stress and sponge drag use forward Euler. With the sponge
+and `damp_vort` enabled, the circulation relaxes on the lid timescale
+(`inv_CRAD` in seconds). Set `top_angular_momentum_reference_m2_s` in
+`dynamics.forcings.sponge_layer` to prescribe the area mean of `r u` that the
+sponge relaxes toward. For an ERA5 case, compute it from the initial top-layer
+eastward wind, with the same area weights as the model, and keep the same
+value on restart. With the key omitted, the reference is the prescribed
+barotropic jet if present and zero otherwise. Thermodynamic damping alone
+does not exert a torque.
+
+The elliptic solve retains its streamfunction boundary values. Before the
+wind is committed, a constant is added to the zonal covariant component at
+all levels to match the predicted integral. Its physical wind increment
+scales as `1/r`. This mode retains the closed latitude walls and does not
+filter short waves near them.
+
+For the 1536-longitude RLL example, use `tridiagonal` and positive
+iteration counts. The example's `WRXMU` is `2 / (2π / 1536)²` and depends on
+the chosen grid.
+
+```json
+{
+  "dynamics": {
+    "solver": {
+      "w_solver_method": "tridiagonal",
+      "iteration": 50,
+      "initial_iterations": 1000,
+      "vertical_iterations": 50,
+      "WRXMU": 119523.33164131649
+    }
+  }
+}
+```
+
+For a small Cartesian case use:
 
 ```json
 {
@@ -633,17 +882,126 @@ the shipped examples:
 }
 ```
 
+#### Horizontal Poisson solver
+
+To enable diagonally preconditioned conjugate gradients (PCG), merge this
+fragment into either example above. Keep the existing vertical solver settings
+and required iteration counts.
+
+```json
+{
+  "dynamics": {
+    "solver": {
+      "horizontal_method": "pcg"
+    }
+  }
+}
+```
+
+For periodic or Neumann boundaries, PCG removes the area-weighted mean
+of the source and sets the potential's area-weighted mean to zero. In a
+free-slip latitude channel, it preserves the prescribed streamfunction
+wall values and includes their contribution in the right-hand side.
+
+PCG checks the relative L2 residual of each Jacobian-weighted system against
+`pcg_relative_tolerance`. It recomputes the residual before accepting a
+solution. If the iteration limit is reached, the error identifies the
+potential and its remaining relative residual. Increase `pcg_max_iterations`
+if the residual is still decreasing. A tolerance below the precision of the
+computed stencil can prevent convergence.
+
+For a bounded regular latitude–longitude channel, these entries in
+`dynamics.solver` enable a geometric multigrid V-cycle per PCG iteration.
+Keep the vertical solver and prescribed wall values from the case.
+
+```json
+{
+  "horizontal_method": "pcg",
+  "pcg_preconditioner": "multigrid",
+  "pcg_max_iterations": 200,
+  "pcg_relative_tolerance": 1e-8
+}
+```
+
+The example uses double precision. Multigrid halves both horizontal
+dimensions while the tiles divide evenly. When a local tile can no longer
+be halved, the remaining grid must fit within 262,144 cells globally.
+For the 7,680 × 3,840 grid on 8 × 8 ranks, each rank assembles the
+240 × 120 coarse problem and solves the remaining levels locally.
+NCCL builds use device halo transfers and NCCL reductions, including the
+coarse-grid assembly. Other builds use MPI.
+
+The host checks progress after each multigrid cycle or every eight
+diagonal iterations and at the limit. Rank zero reports multigrid iteration
+counts and true relative residuals for the first ten solves and every
+hundredth solve. A converged potential stops updating independently.
+Adaptive solves run outside the fixed-iteration CUDA graphs.
+
 ### `dynamics.forcings.sponge_layer`
 
-Damps selected fields above `sponge_layer_base`.
+An enabled sponge uses the original linear profile by default. Set
+`profile` to `"exponential"` for exponential damping, including when
+continuing a run that used that profile. Both time settings are in
+**seconds**. A smaller value means stronger damping.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `enable` | bool | `false` | Turns sponge-layer forcing on. |
-| `damp_thermo` | bool | `true` | Damp thermodynamic variables. |
-| `damp_vort` | bool | `true` | Damp vorticity variables. |
-| `sponge_layer_base` | real | `-1` | Height in meters where damping begins. |
-| `inv_CRAD` | real | `-1.0` | Inverse damping timescale used to build the damping coefficient. |
+| `enable` | bool | `false` | Enable the upper sponge. |
+| `profile` | string | `"linear"` | Select `"linear"` or `"exponential"`. |
+| `damp_thermo` | bool | `true` | Relax `th` and `qv` toward their background profiles and damp active P3 scalars toward zero at `z_mid`. |
+| `damp_vort` | bool | `true` | Enable drag on top-boundary `zeta` and predicted top angular momentum. Also sets the default for `damp_horizontal_vort`. RLL uses the background-relative top vorticity when available. |
+| `damp_horizontal_vort` | bool | value of `damp_vort` | Relax `xi` and `eta` on interior `z_up` faces in the sponge layer. Both default to relaxation toward zero. |
+| `preserve_zonal_mean_eta` | bool | `false` | When horizontal damping is active, relax `eta` toward its global longitude mean at each latitude and height. The `xi` tendency is unchanged. |
+| `sponge_layer_base` | real | `-1` | Set explicitly when enabled, in meters at or above the lower boundary and strictly below the physical lid. |
+| `base_timescale_s` | real | `1800` | Positive finite relaxation time at the base for the exponential profile only. |
+| `inv_CRAD` | real | `60` | Positive finite relaxation time at the top. The model takes its reciprocal to compute the rate. |
+| `top_angular_momentum_reference_m2_s` | real | omitted | Finite reference for the area-mean relative axial angular momentum at the top, in m²/s. Applies when top angular momentum prediction and `damp_vort` are enabled. |
+
+To damp horizontal vorticity while leaving top `zeta` and angular momentum
+free of sponge drag, set `damp_vort` to `false` and `damp_horizontal_vort`
+to `true`. The `CGR_vort` output stores the rate profile even when damping
+is disabled. The startup log reports which fields use the sponge.
+
+On a regular latitude-longitude grid, `preserve_zonal_mean_eta` applies
+`-CGR_vort * (eta - mean_x(eta))` using all physical longitudes. This
+leaves the zonal-mean vertical shear unchanged by the direct sponge tendency.
+Zonally symmetric disturbances in `eta` also receive no direct damping.
+
+Both profiles have zero damping below the configured base. The top-boundary
+`zeta` rate is `1 / inv_CRAD` for either profile.
+
+**Linear** uses the midpoint immediately below the first active thermodynamic
+level as `z0` and the highest physical midpoint as `z1`. The rate is
+`(z - z0) / (z1 - z0) / inv_CRAD`. The same two midpoints define the ramp
+for both `z_mid` and `z_up`. If the base is above the highest midpoint,
+only the top-boundary damping applies.
+
+**Exponential** starts at `1 / base_timescale_s` at the configured base.
+For a fractional height `f = (z - base) / (top - base)` within the layer,
+the rate in inverse seconds is `(base_timescale_s / inv_CRAD)^f / base_timescale_s`.
+At the lid the default rate is 30 times the base rate. The lid is the last
+physical `z_up`. On a stretched grid, use the initialized heights when
+choosing the base. The startup log prints both heights and timescales.
+
+For RLL mountains, supply a text sounding or a 3-D NetCDF atmosphere and set
+the base above `dz`. Uniform RLL levels also require `base < (nz - 1.5) * dz`.
+The following example selects exponential damping for stretched terrain.
+
+```json
+{
+  "dynamics": {
+    "forcings": {
+      "sponge_layer": {
+        "enable": true, "damp_thermo": true, "damp_vort": true,
+        "profile": "exponential",
+        "sponge_layer_base": 24164.48275862069,
+        "base_timescale_s": 1800.0,
+        "inv_CRAD": 60.0
+      }
+    }
+  }
+}
+```
 
 ### `dynamics.forcings.random_perturbation`
 
@@ -721,10 +1079,11 @@ to `true`.
     "forcings": {
       "sponge_layer": {
         "enable": false,
+        "profile": "linear",
         "damp_thermo": true,
         "damp_vort": true,
         "sponge_layer_base": -1.0,
-        "inv_CRAD": -1.0
+        "inv_CRAD": 60.0
       },
       "random_perturbation": {
         "enable": false,
@@ -793,7 +1152,7 @@ An object whose keys are field names. Each names the tendency terms that advance
 | `<var>.tendency_terms.<term>.temporal_scheme` | string | `"AdamsBashforth2"` | `AdamsBashforth2`, `ForwardEuler`, or `SSPRK2`. |
 | `<var>.tendency_terms.<term>.scheme_options` | object | *(none)* | Scheme-specific options; see below. |
 
-Fields listed here are allocated whether or not they exist by default, so a typo creates a new, unused field rather than failing. Common prognostic variables are `th`, `xi`, `eta`, `zeta`, `qv`, `qc`, `qr`, `qi`, `qm`, `nc`, `nr`, `ni`, and `bm`. P3-related fields should be present when P3 is enabled.
+Check variable names carefully. The RLL jet and mountain modes reject unsupported variables and tendencies. Common prognostic variables are `th`, `xi`, `eta`, `zeta`, `qv`, `qc`, `qr`, `qi`, `qm`, `nc`, `nr`, `ni`, and `bm`. P3-related fields should be present when P3 is enabled.
 
 Coriolis is a special case: it is enabled only when **all three** of `xi`, `eta`, and `zeta` set `tendency_terms.coriolis.enable` to true. Enabling it on one or two of them leaves it off.
 
@@ -913,7 +1272,15 @@ on the rank, so no fixed number is correct for all runs.
 | `make_lookup_table` | bool | `false` | Generate the P3 lookup table instead of reading the shipped one. |
 | `do_predict_nc` | bool | `true` | Predict cloud droplet number concentration. |
 | `do_prescribed_ccn` | bool | `false` | Use prescribed CCN. |
-| `max_total_ni` | real | `2000.0e3` | Cap on total ice number concentration. |
+| `output_stage_diagnostics` | bool | `false` | Register P3 stage fields such as `qc_before_p3` and `qc_after_p3`. Add desired names to `output.fields_to_output`. The default P3 bubble shear profile also enables these fields. |
+| `max_total_ni` | real | `2000.0e3` | Cap on total ice number concentration (m⁻³). |
+
+For a 3-D RLL cold start, list any available `qc`, `qi`, `nc` and `ni` in
+`netcdf_reader.variables_to_read.3d`. P3 preserves supplied number mixing
+ratios (kg⁻¹). It estimates each omitted number from the corresponding mass
+using radii of 10 µm for droplets and 50 µm for solid ice. The estimated
+`ni` is capped at `max_total_ni / ρ` using the local P3 air density.
+Restart uses the checkpoint values.
 
 ### `physics.microphysics`
 
@@ -979,13 +1346,35 @@ and CLEO checkout give the same binaries byte for byte. When `seed` is missing o
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `enable_turbulence` | bool | `false` | Enables the subgrid turbulence scheme, which produces `RKM`/`RKH`. |
+| `minimum_diffusivity_m2_s` | real | `1.0` | Nonnegative floor for both RKM and RKH in m²/s, applied in active cells before upper limits. |
+| `coefficient_cap.enable` | bool | `false` | Limit explicit momentum and heat diffusivities on generalized grids, including `regular_latlon` and `affine`. |
+| `coefficient_cap.safety_factor` | real | `0.8` | When enabled, must be finite and strictly between 0 and 1. |
+
+The optional coefficient cap requires turbulence. Turning it off leaves the
+closure's cell-volume limit in place. The optional cap in m²/s is
+`safety_factor / (dt_s * (H + V))`, where `H` and `V` are the horizontal
+and vertical unit-diffusivity rate bounds. The horizontal bound includes the
+absolute contribution of the mixed derivatives at each face. It reduces to the
+normal-difference bound when the off-diagonal inverse metric vanishes.
+The model reports `Km_Kh_cap_m2_s` at startup.
+
+```json
+{
+  "physics": {
+    "turbulence": {
+      "enable_turbulence": true,
+      "coefficient_cap": { "enable": true, "safety_factor": 0.8 }
+    }
+  }
+}
+```
 
 ### `physics.surface_process`
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `enable` | bool | `false` | Enables the surface process wrapper. |
-| `frequency_s` | real | `1` | Surface/land/ocean call frequency in seconds. Should divide evenly by `simulation.dt_s`. |
+| `frequency_s` | real | `1` | Surface/land/ocean call frequency in seconds. Use an integer multiple of `simulation.dt_s`. |
 | `land_scheme` | string | `"none"` | `none` or `noahlsm`. `noahlsm` calls the Fortran Noah land model on land points. |
 | `ocean_scheme` | string | `"none"` | `none`, `sflux_2d`, `sflux_tc_2d`, or `tco_ocean`. |
 
@@ -996,13 +1385,17 @@ Choosing `sflux_2d` or `sflux_tc_2d` uses the C++ surface-flux implementation fo
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `enable_rrtmgp` | bool | `false` | Enables RRTMGP radiation. When on, `th` additionally integrates a forward-Euler radiative tendency. |
-| `rad_frequency_s` | real | `1.0` | Radiation call frequency in seconds. Should divide evenly by `simulation.dt_s`. |
+| `rad_frequency_s` | real | `1.0` | Radiation call frequency in seconds. Use an integer multiple of `simulation.dt_s`. |
 | `column_chunk_size` | int | all columns on the rank | Columns processed per chunk. Larger is usually faster but uses more memory; tune with domain size and rank count. |
 | `pool_size_multiplier` | real | `1.0` | Scales the radiation memory pool. |
 | `active_gases` | list | `["h2o","co2","o3","n2o","co","ch4","o2","n2"]` | Gases passed to RRTMGP. |
 | `do_aerosol_rad` | bool | `false` | Include aerosol optics. |
 | `extra_clnsky_diag` | bool | `false` | Extra clean-sky diagnostics. |
 | `extra_clnclrsky_diag` | bool | `false` | Extra clean-clear-sky diagnostics. |
+
+The optional path keys `coefficients_file_sw`, `coefficients_file_lw`,
+`cloud_optics_file_sw` and `cloud_optics_file_lw` override the shortwave
+and longwave gas and cloud files under the build's `VVM_ROOT/rundata/rrtmgp/`.
 
 #### Prescribed gas volume mixing ratios
 
@@ -1077,9 +1470,29 @@ Surface values, mol/mol. Used for any gas in `active_gases` that the model does 
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `cuda_graph_multigrid` | bool | `false` | Capture PCG multigrid V-cycles and exchange only the faces used by the smoother. Requires an NCCL build and explicit selection of PCG with multigrid. |
 | `cuda_graph_halo_exchange` | list | *(none)* | Fields whose halo exchange is captured into a CUDA graph, e.g. `["u", "w", "xi", "eta", "zeta", "th"]` plus hydrometeors. Ignored on CPU builds. |
 
 Only include fields that exist in the current state and are exercised by the run. If you disable a physics package, remove its fields from the list unless the code still allocates them for your case.
+
+## `performance.stability_diagnostics`
+
+Set this boolean to `true` for short regular latitude-longitude runs. It defaults
+to `false`. Each `[Stability]` line identifies the step being attempted and its
+target time. An entry like `Tmin_K=208@r6(46,0,6102)` gives the value, compute
+rank and zero-based global indices in `(k,j,i)` order. Nonfinite values take
+priority over finite extrema. The scan excludes halos and includes terrain-filled
+levels because P3 packs those levels too.
+
+The checks report minimum air temperature before and after P3 and wind recovery.
+Wind checks also report peak absolute U, V and W in m/s and the maximum local
+Courant sum `dt * (abs(u)/dx + abs(v)/dy + abs(w)/dz)` on the positive faces.
+This sum is a diagnostic estimate. The stability limit depends on the scheme.
+After recovery, `absDU`, `absDV` and `absDW` are the largest absolute pointwise
+changes across recovery. Each metric has its own location.
+
+The checks store three local wind volumes and synchronize the compute ranks
+at each report. Disable them for throughput measurements.
 
 ## `performance.timing`
 
@@ -1158,7 +1571,7 @@ These appear in some shipped sample configurations and have no effect. They are 
 | Key | Status |
 | --- | --- |
 | `output.enable_netcdf` | Never read. Output engine selection is `output.engine` alone. |
-| `optimization.cuda_graph_solver` | Never read. Only `optimization.cuda_graph_halo_exchange` exists. |
+| `optimization.cuda_graph_solver` | Never read. See `optimization.cuda_graph_halo_exchange` and `optimization.cuda_graph_multigrid`. |
 | `constants.PSFC` | Never read. A `PSFC` parameter view is allocated but nothing assigns it from the configuration. Surface pressure comes from the sounding profile. |
 
 ## Consistency checklist
@@ -1168,8 +1581,8 @@ Before submitting a long run, check:
 - `physics.rrtmgp.rad_frequency_s`, `physics.surface_process.frequency_s`, and `simulation.output_interval_s` are sensible multiples of `simulation.dt_s`.
 - Every `output.fields_to_output` name is allocated by the selected dynamics/physics configuration.
 - If `output.engine` is `SST`, submit with `submit.py --io N`. If it is `HDF5` or `BP5`, omit `--io`.
-- `grid.n_halo_cells` is `3` if any tracer uses `weno5`.
-- If `restart.enable` is true, the restart file stores `model_time_s`/`model_step` (or an elapsed-seconds `time`); otherwise set `restart.legacy_time_s` explicitly. The file *name* no longer affects the restart time.
+- The active horizontal grid has at least three halo cells if any tracer uses `weno5`.
+- If `restart.enable` is true, the restart file stores `model_time_s`/`model_step` (or an elapsed-seconds `time`); otherwise set `restart.legacy_time_s` explicitly. Filename fallback requires explicit opt-in.
 - The NetCDF variables listed in `netcdf_reader.variables_to_read.2d` exist in `netcdf_reader.source_file`.
 - P3 hydrometeor variables are present in `dynamics.prognostic_variables` when `physics.p3.enable_p3` is true.
 - With `physics.microphysics.engine: "cleo"`, P3 is off and the CLEO binaries were generated from this same JSON.

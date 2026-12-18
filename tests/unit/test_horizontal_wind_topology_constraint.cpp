@@ -3,8 +3,10 @@
 #include "core/state/State.hpp"
 #include "core/geometry/HorizontalLocation.hpp"
 #include "core/geometry/RegularLatLonGeometry.hpp"
+#include "dynamics/forcings/SpongeLayer.hpp"
 #include "dynamics/operators/HorizontalVectorConversion.hpp"
 #include "dynamics/solvers/HorizontalWindTopologyConstraint.hpp"
+#include "dynamics/solvers/TopAngularMomentum.hpp"
 #include "utils/ConfigurationManager.hpp"
 
 #include <Kokkos_Core.hpp>
@@ -67,7 +69,8 @@ struct TemporaryConfig {
     }
 
     std::string
-    write(const std::string& name, const std::string& q2_topology) const {
+    write(const std::string& name, const std::string& q2_topology,
+        const Json& sponge_options = Json::object()) const {
 
         Json config = Json::parse(
             R"({
@@ -97,6 +100,13 @@ struct TemporaryConfig {
                 })");
 
         config["grid"]["horizontal"]["topology"]["q2"] = q2_topology;
+        config["constants"] = {{"OMEGA", 1.e-4}, {"gravity", 9.81}, {"Rd", 287.0},
+            {"P0", 100000.0}, {"Cp", 1004.5}};
+        config["simulation"]["dt_s"] = 2.0;
+        config["dynamics"]["solver"] = {{"iteration", 10}, {"WRXMU", 1.0}};
+        auto& sponge = config["dynamics"]["forcings"]["sponge_layer"];
+        sponge = {{"enable", true}, {"inv_CRAD", 100.0}, {"sponge_layer_base", 750.0}};
+        sponge.update(sponge_options);
 
         if (q2_topology == "periodic") {
             config["grid"]["horizontal"]["geometry"]["experimental_periodic_latitude"] = true;
@@ -432,6 +442,162 @@ run_periodic(const std::string& path
 }
 
 void
+test_top_angular_momentum(const Utils::ConfigurationManager& config, const Core::Grid& grid,
+    Core::State& state, Core::Field<3>& recovered) {
+    const int h = grid.get_halo_cells();
+    const int nz = grid.get_local_total_points_z();
+    const int ny = grid.get_local_total_points_y(), nx = grid.get_local_total_points_x();
+    const int top = nz - h - 1;
+    Dynamics::TopAngularMomentum prediction(grid, config);
+    if (!state.has_field("RKM")) {
+        state.add_field<3>("RKM", {nz, ny, nx});
+    }
+    Core::Field<1> dz("test thickness", {nz});
+    Core::ScalarView dt("test dt");
+    Kokkos::deep_copy(dt, real(2));
+    Kokkos::deep_copy(dz.get_mutable_device_data(), real(100));
+    Kokkos::deep_copy(state.get_field<1>("rhobar").get_mutable_device_data(), real(1));
+    Kokkos::deep_copy(state.get_field<1>("rhobar_up").get_mutable_device_data(), real(1));
+    Kokkos::deep_copy(state.get_field<3>("RKM").get_mutable_device_data(), real(2));
+    Kokkos::deep_copy(state.get_field<3>("R_eta").get_mutable_device_data(), real(0.1));
+    Kokkos::deep_copy(state.get_field<3>("u_con").get_mutable_device_data(), real(1.e-6));
+    Kokkos::deep_copy(state.get_field<3>("u").get_mutable_device_data(), real(3));
+    const auto w = state.get_field<3>("w").get_mutable_device_data();
+    const auto q = recovered.get_mutable_device_data();
+    // Independent area quadrature for a channel spanning +/-30 degrees.
+    double weight = 0, mean_r = 0, mean_r2 = 0, mean_r4 = 0;
+    for (int j = 0; j < grid.get_global_points_y(); ++j) {
+        const double phi = ((j + 0.5) / grid.get_global_points_y() - 0.5) * std::acos(-1.) / 3.;
+        const double r = 6371220. * std::cos(phi);
+        weight += r;
+        mean_r += r * r;
+        mean_r2 += r * r * r;
+        mean_r4 += r * r * r * r * r;
+    }
+    mean_r /= weight;
+    mean_r2 /= weight;
+    mean_r4 /= weight;
+    const auto arm = grid.geometry().device_view(Core::Geometry::HorizontalLocation::U)
+                         .contravariant_to_physical.a11;
+    const auto reset = [&](Real scale) {
+        Kokkos::parallel_for("TestTopMomentumInput",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx}),
+            KOKKOS_LAMBDA(int k, int j, int i) {
+                const Real r = arm(j, i);
+                // Zero net mass flux, with nonzero angular momentum transport.
+                w(k, j, i) = k == top - 1 ? scale * (r * r / mean_r2 - 1) : 0;
+                q(k, j, i) = real(1.e6) * (k - top);
+            });
+    };
+    const auto check = [&](double expected) {
+        prediction.correct(state, recovered);
+        const auto result = recovered.get_host_data();
+        for (int k = h - 1; k <= top; ++k) {
+            for (int j = h; j < ny - h; ++j) {
+                for (int i = h; i < nx - h; ++i) {
+                    const double error = result(k, j, i) - 1.e6 * (k - top) - expected;
+                    require(std::abs(error) < 200 * std::numeric_limits<Real>::epsilon() * 1.e8,
+                        "incorrect top angular momentum or depth-dependent correction");
+                }
+            }
+        }
+    };
+    reset(0);
+    check(3 * mean_r); // diagnostic initialization from the physical wind
+    const double base = 1.e-6 * mean_r2;
+    const double adv = 1.01e-4 * (mean_r4 / mean_r2 - mean_r2) / 100;
+    const double sponge_reference = config.get_value<double>(
+        "dynamics.forcings.sponge_layer.top_angular_momentum_reference_m2_s", 0.);
+    const double drag = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_vort", true)
+        ? (sponge_reference - base) / 100 : 0.;
+    const double stress = -2 * 0.1 * mean_r / 100;
+    reset(1);
+    prediction.predict(state, dz, dt, true, true);
+    check(base + 2 * (adv + drag + stress));
+    reset(0);
+    prediction.predict(state, dz, dt, true, false);
+    check(base + 2 * (-0.5 * adv + drag));
+    prediction.restart();
+    reset(1);
+    prediction.predict(state, dz, dt, false, false);
+    check(base + 2 * (adv / 101 + drag));
+}
+
+void
+test_channel_sponge(const Utils::ConfigurationManager& config, const Core::Grid& grid,
+    Core::State& state, Core::HaloExchanger& halo) {
+    const int h = grid.get_halo_cells();
+    const int nz = grid.get_local_total_points_z();
+    const int top = nz - h - 1;
+    Core::Parameters params(config, grid);
+    auto mid = params.z_mid.get_host_data();
+    auto up = params.z_up.get_host_data();
+    for (int k = 0; k < nz; ++k) {
+        mid(k) = real(250) * (k - h + real(0.5));
+        up(k) = real(250) * (k - h + 1);
+    }
+    Kokkos::deep_copy(params.z_mid.get_mutable_device_data(), mid);
+    Kokkos::deep_copy(params.z_up.get_mutable_device_data(), up);
+    Dynamics::SpongeLayer sponge(config, grid, params, halo, state);
+    sponge.initialize(state);
+    const auto rate = state.get_field<1>("CGR_vort").get_host_data();
+    require(rate(top - 1) > 0, "missing upper sponge rate");
+    for (const std::string name : {"xi", "eta"}) {
+        auto& tendency = state.get_field<3>("fe_tendency_" + name);
+        tendency.set_to_zero();
+        if (name == "eta" && config.get_value<bool>(
+                "dynamics.forcings.sponge_layer.preserve_zonal_mean_eta", false)) {
+            const int nx = grid.get_local_total_points_x();
+            const int ny = grid.get_local_total_points_y();
+            const int x0 = grid.get_local_physical_start_x();
+            const int y0 = grid.get_local_physical_start_y();
+            const Real center = real(0.5) * (grid.get_global_points_x() - 1);
+            auto eta = state.get_field<3>(name).get_mutable_device_data();
+            Kokkos::deep_copy(eta, real(-999));
+            for (int pass = 0; pass < 2; ++pass) {
+                tendency.set_to_zero();
+                Kokkos::parallel_for("TestZonalEta",
+                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {top + 1, ny - h, nx - h}),
+                    KOKKOS_LAMBDA(int k, int j, int i) {
+                        eta(k, j, i) = real(7 * k + y0 + j + pass * (x0 + i - h));
+                    });
+                sponge.calculate_tendencies(state, name, tendency);
+                const auto result = tendency.get_host_data();
+                for (int k = h; k <= top; ++k) {
+                    for (int j = h; j < ny - h; ++j) {
+                        for (int i = h; i < nx - h; ++i) {
+                            const Real expected = k == top ? 0 :
+                                -rate(k) * pass * (x0 + i - h - center);
+                            require(std::abs(result(k, j, i) - expected) <
+                                    10 * std::numeric_limits<Real>::epsilon(),
+                                "incorrect zonal anomaly damping");
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        Kokkos::deep_copy(state.get_field<3>(name).get_mutable_device_data(), real(2));
+        sponge.calculate_tendencies(state, name, tendency);
+        const auto result = tendency.get_host_data();
+        const bool horizontal = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_horizontal_vort",
+            config.get_value<bool>("dynamics.forcings.sponge_layer.damp_vort", true));
+        require(result(top - 1, h, h) == (horizontal ? -real(2) * rate(top - 1) : real(0)),
+            "incorrect horizontal vorticity damping");
+        require(result(h, h, h) == 0 && result(top, h, h) == 0,
+            "horizontal damping extended below the sponge or onto the lid");
+    }
+    auto& tendency = state.get_field<2>("fe_tendency_zeta");
+    tendency.set_to_zero();
+    Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(2));
+    sponge.calculate_tendencies(state, "zeta", tendency);
+    const Real expected = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_vort", true)
+        ? -real(2) / real(100) : real(0);
+    require(std::abs(tendency.get_host_data()(h, h) - expected) < std::numeric_limits<Real>::epsilon(),
+        "incorrect top zeta drag");
+}
+
+void
 run_channel(const std::string& path
 #if defined(ENABLE_NCCL)
     ,
@@ -580,6 +746,13 @@ run_channel(const std::string& path
         "restart circulation was imported from physical rather than canonical wind");
     require(close_vectors(snapshot_recovered_domain(covariant_q2_wind, grid), incoming_q2),
         "canonical restart correction modified covariant q2 wind");
+    test_top_angular_momentum(config, grid, state, covariant_q1_wind);
+#if defined(ENABLE_NCCL)
+    Core::HaloExchanger halo(config, grid, comm, stream);
+#else
+    Core::HaloExchanger halo(grid);
+#endif
+    test_channel_sponge(config, grid, state, halo);
 }
 
 } // namespace
@@ -624,6 +797,13 @@ main(int argc, char** argv) {
         TemporaryConfig temporary;
 
         const std::string channel = temporary.write("channel", "bounded");
+        const std::string channel_with_reference = temporary.write("channel_with_reference",
+            "bounded", {{"damp_vort", true}, {"top_angular_momentum_reference_m2_s", -2.e7}});
+        const std::string disabled = temporary.write("disabled", "bounded", {{"damp_vort", false}});
+        const std::string horizontal_only = temporary.write("horizontal_only", "bounded",
+            {{"damp_vort", false}, {"damp_horizontal_vort", true}});
+        const std::string zonal = temporary.write("zonal", "bounded",
+            {{"damp_vort", false}, {"damp_horizontal_vort", true}, {"preserve_zonal_mean_eta", true}});
 
         const std::string periodic = temporary.write("periodic", "periodic");
 
@@ -640,12 +820,20 @@ main(int argc, char** argv) {
         run_periodic(periodic, comm, stream);
 
         run_channel(channel, comm, stream);
+        run_channel(channel_with_reference, comm, stream);
+        run_channel(disabled, comm, stream);
+        run_channel(horizontal_only, comm, stream);
+        run_channel(zonal, comm, stream);
 
 #else
 
         run_periodic(periodic);
 
         run_channel(channel);
+        run_channel(channel_with_reference);
+        run_channel(disabled);
+        run_channel(horizontal_only);
+        run_channel(zonal);
 
 #endif
 

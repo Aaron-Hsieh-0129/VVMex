@@ -20,6 +20,12 @@ if(VVM_TEST_RLL)
     endif()
 endif()
 
+if(VVM_TEST_REGRESSION OR VVM_TEST_RLL_PHYSICS)
+    vvm_add_model_test(test_rll_spatial_p3
+        SCRIPT check_rll_spatial_p3.py OUTPUT rll_spatial_p3_tests
+        TIMEOUT 300 LABELS regression rll-physics restart)
+endif()
+
 if(VVM_TEST_RLL_PHYSICS)
     vvm_add_model_test(test_p3_column_chunks
         SCRIPT check_p3_column_chunks.py OUTPUT p3_column_chunk_tests

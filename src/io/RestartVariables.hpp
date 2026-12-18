@@ -39,8 +39,8 @@ bool resolve_canonical_restart_variables(RestartVariables& variables,
 RestartVariables select_restart_variables(
     const Utils::ConfigurationManager& config, const Core::State& state, int rank, const char* tag);
 
-// When output.restart_capable=true, automatically append every field required
-// by the restart contract to the normal output field list.
+// All writers include registered VEN2D and internal solver history.
+// output.restart_capable also includes the rest of the inferred restart state.
 std::vector<std::string> append_restart_output_fields(const Utils::ConfigurationManager& config,
     const Core::State& state,
     std::vector<std::string> fields_to_output);

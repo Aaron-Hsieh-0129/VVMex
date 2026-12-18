@@ -95,12 +95,13 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
             "Generalized wind diagnostic requires a finite positive inverse reference dz.");
     }
 
-    if (options.horizontal.iterations <= 0 || !std::isfinite(options.horizontal.diagonal_shift) ||
-        options.horizontal.diagonal_shift < real(0.0) ||
-        !options.horizontal.refresh_initial_halos) {
+    const auto& solver = options.horizontal;
+    const bool invalid_shift = solver.method == HorizontalEllipticSolver::Method::Jacobi &&
+        (!std::isfinite(solver.diagonal_shift) || solver.diagonal_shift < real(0.0));
+    if (solver.iterations <= 0 || invalid_shift || !solver.refresh_initial_halos) {
         throw std::invalid_argument(
-            "Generalized wind diagnostic requires positive fixed horizontal iterations, "
-            "a nonnegative shift, and initial halo refresh.");
+            "Generalized wind diagnostic requires a positive horizontal iteration count, "
+            "a nonnegative shift for Jacobi, and initial halo refresh.");
     }
 
     const int nz = grid.get_local_total_points_z();
@@ -116,11 +117,13 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
             "Generalized wind diagnostic received an invalid vertical layout.");
     }
 
-    const std::array<const Core::Field<3>*, 7> volumes = {&fields.zeta,
+    const std::array<const Core::Field<3>*, 9> volumes = {&fields.zeta,
         &fields.w,
         &fields.w_previous,
         &fields.xi_con,
         &fields.eta_con,
+        &fields.wind_xi_con,
+        &fields.wind_eta_con,
         &fields.covariant_q1_wind,
         &fields.covariant_q2_wind};
 
@@ -143,8 +146,8 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
         boundary.emplace(grid);
     }
 
-    vertical_solver.solve_from_vvm_contravariant_state(fields.xi_con,
-        fields.eta_con,
+    vertical_solver.solve_from_vvm_contravariant_state(fields.wind_xi_con,
+        fields.wind_eta_con,
         fields.w,
         fields.w_previous,
         options.vertical_iterations);
@@ -221,8 +224,8 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
     column_recovery.recover_from_vvm_contravariant_state(fields.psi,
         fields.chi,
         fields.w,
-        fields.xi_con,
-        fields.eta_con,
+        fields.wind_xi_con,
+        fields.wind_eta_con,
         fields.spacing,
         fields.zonal_covariant_increment,
         fields.covariant_q1_wind,

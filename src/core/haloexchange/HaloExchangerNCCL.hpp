@@ -67,6 +67,19 @@ public:
     HaloExchanger(const HaloExchanger&) = delete;
     HaloExchanger& operator=(const HaloExchanger&) = delete;
 
+    // Keep solver dot products ordered with the halo transfers on this stream.
+    void
+    sum_device_doubles(double* values, size_t count) const {
+        if (!is_single_rank_) {
+            const auto result =
+                ncclAllReduce(values, values, count, ncclDouble, ncclSum, nccl_comm_, stream_);
+            if (result != ncclSuccess) {
+                throw std::runtime_error(
+                    std::string("NCCL sum failed: ") + ncclGetErrorString(result));
+            }
+        }
+    }
+
     void exchange_halos(State& state);
 
     template <typename FieldT>
@@ -598,10 +611,11 @@ HaloExchanger::exchange_multiple_halos(const std::vector<Field<2>*>& fields, int
     }
 
     const size_t num_fields = fields.size();
-    const int nx_phys = grid_ref_.get_local_physical_points_x();
-    const int ny_phys = grid_ref_.get_local_physical_points_y();
     const int ny = fields[0]->get_mutable_device_data().extent(0);
     const int nx = fields[0]->get_mutable_device_data().extent(1);
+    // Multigrid tiles retain the halo width as the interior shrinks.
+    const int nx_phys = nx - 2 * halo_start_offset;
+    const int ny_phys = ny - 2 * halo_start_offset;
 
     // Strides are the exact packed size, so no padding is sent.
     const size_t stride_x = static_cast<size_t>(h) * ny;
@@ -994,8 +1008,9 @@ HaloExchanger::exchange_face_halos_impl(FieldT& first, FieldT* second, int depth
 
     auto first_data = first.get_mutable_device_data();
     auto second_data = second ? second->get_mutable_device_data() : first_data;
-    const int nx_phys = grid_ref_.get_local_physical_points_x();
-    const int ny_phys = grid_ref_.get_local_physical_points_y();
+    // Multigrid levels shrink the plane but retain the original halo width.
+    const int nx_phys = static_cast<int>(first_data.extent(Dim - 1)) - 2 * offset;
+    const int ny_phys = static_cast<int>(first_data.extent(Dim - 2)) - 2 * offset;
     const int nz = Dim == 3 ? static_cast<int>(first_data.extent(0)) : 1;
     const size_t fields = second ? 2 : 1;
     const size_t stride_x = static_cast<size_t>(nz) * ny_phys * h;

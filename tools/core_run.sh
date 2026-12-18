@@ -639,8 +639,12 @@ done
 
 MPI_HDF5_IO_ARGS=()
 if [ "${VVM_HDF5_COMPRESSION:-0}" = "1" ]; then
-    MPI_HDF5_IO_ARGS=(--mca io romio321)
-    echo "[IO] Compressed HDF5: using ROMIO for collective filtered writes"
+    ROMIO_COMPONENT=$(ompi_info --parsable --param io all 2>/dev/null | \
+        awk -F: '$1 == "mca" && $2 == "io" && $3 ~ /^romio[0-9]*$/ && !found {print $3; found=1}')
+    if [ -n "$ROMIO_COMPONENT" ]; then
+        MPI_HDF5_IO_ARGS=(--mca io "$ROMIO_COMPONENT")
+        echo "[IO] Compressed HDF5: using $ROMIO_COMPONENT for collective filtered writes"
+    fi
 fi
 
 mpirun -np $VVM_TOTAL_TASKS "${MPI_HDF5_IO_ARGS[@]}" \

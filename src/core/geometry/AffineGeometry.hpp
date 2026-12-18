@@ -78,6 +78,7 @@ protected:
         result.g_cov = {c(g11), c(g12), c(g22)};
         result.sqrt_g_g_contra = {c(g22 / determinant_),
             c(-g12 / determinant_),
+            c(-g12 / determinant_),
             c(g11 / determinant_)};
         result.contravariant_to_physical = {c(b_[0]), c(b_[1]), c(b_[2]), c(b_[3])};
         result.physical_to_contravariant = {c(b_[3] / determinant_),

@@ -1,6 +1,7 @@
 #include "p3_functions.hpp"
 #include "physics/p3/VVM_p3_process_interface.hpp"
 #include "core/boundary/BoundaryConditionManager.hpp"
+#include "core/configuration/RegularLatLonModelConfiguration.hpp"
 
 #include <ekat_assert.hpp>
 #include <ekat_units.hpp>
@@ -40,6 +41,39 @@ size_t p3_wsm_bytes(const TeamPolicy& policy, int nk_pack_p1, int num_wsm_vars) 
                                  ? 1 : (2*sizeof(int) + sizeof(Spack) - 1) / sizeof(Spack);
     return static_cast<size_t>(tu.get_num_ws_slots()) * (static_cast<size_t>(nk_pack_p1) + reserve_slots)
            * static_cast<size_t>(num_wsm_vars) * sizeof(Spack);
+}
+
+void initialize_spatial_cloud_numbers(Core::State& state, const Utils::ConfigurationManager& config,
+                                      const Core::Grid& grid, const Real max_total_ni) {
+    const auto fields = config.get_value<std::vector<std::string>>("netcdf_reader.variables_to_read.3d");
+    const bool derive_nc = std::find(fields.begin(), fields.end(), "nc") == fields.end();
+    const bool derive_ni = std::find(fields.begin(), fields.end(), "ni") == fields.end();
+    if (!derive_nc && !derive_ni) return;
+
+    const auto qc = state.get_field<3>("qc").get_device_data();
+    const auto qi = state.get_field<3>("qi").get_device_data();
+    const auto th = state.get_field<3>("th").get_device_data();
+    const auto pi = state.get_field<1>("pibar").get_device_data();
+    const auto p = state.get_field<1>("pbar").get_device_data();
+    const auto nc = state.get_field<3>("nc").get_mutable_device_data();
+    const auto ni = state.get_field<3>("ni").get_mutable_device_data();
+    const int h = grid.get_halo_cells();
+    // Assume radii of 10 microns for liquid drops and 50 microns for solid ice.
+    Kokkos::parallel_for("SpatialCloudNumbers",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, 0, 0},
+            {grid.get_local_total_points_z() - h, grid.get_local_total_points_y(),
+                grid.get_local_total_points_x()}),
+        KOKKOS_LAMBDA(int k, int j, int i) {
+            if (derive_nc) nc(k, j, i) = qc(k, j, i) / real(4.1887902e-12);
+            if (derive_ni) {
+                // P3 limits particles per m^3; the prognostic field is per kg.
+                const Real inv_rho = Constants::Rair * (th(k, j, i) * pi(k)) / p(k);
+                ni(k, j, i) = Kokkos::min(max_total_ni * inv_rho, qi(k, j, i) / real(4.8014008e-10));
+            }
+        });
+    Core::BoundaryConditionManager boundary(grid);
+    if (derive_nc) boundary.apply_zero_gradient_bottom_zero_top(state.get_field<3>("nc"));
+    if (derive_ni) boundary.apply_zero_gradient_bottom_zero_top(state.get_field<3>("ni"));
 }
 } // namespace
 
@@ -456,6 +490,9 @@ void VVM_P3_Interface::initialize(VVM::Core::State& state) {
     workspace_mgr.setup(m_wsm_data, nk_pack_p1, P3_NUM_WSM_VARS, m_policy,
         p3_wsm_overprovision(m_policy));
 
+    if (Core::is_rll_spatial_atmosphere(config_) && !config_.get_value<bool>("restart.enable", false)) {
+        initialize_spatial_cloud_numbers(state, config_, grid_, m_runtime_options.max_total_ni);
+    }
     this->initialize_constant_buffers(state);
 }
 

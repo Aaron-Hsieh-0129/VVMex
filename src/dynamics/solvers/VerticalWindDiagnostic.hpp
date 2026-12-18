@@ -90,8 +90,8 @@ struct VerticalWindDiagnosticDeviceView {
     Core::Geometry::SymmetricTensorDeviceView g_cov_u;
     Core::Geometry::SymmetricTensorDeviceView g_cov_v;
 
-    Core::Geometry::SymmetricTensorDeviceView weighted_contra_u;
-    Core::Geometry::SymmetricTensorDeviceView weighted_contra_v;
+    Core::Geometry::Matrix2DeviceView weighted_contra_u;
+    Core::Geometry::Matrix2DeviceView weighted_contra_v;
 
     // Legacy physical-vorticity compatibility factors.
     //
@@ -307,16 +307,16 @@ struct VerticalWindDiagnosticDeviceView {
                 weighted_contra_v.a12(j - 1, i - 1) *
                     (previous(k, j, i - 1) - previous(k, j - 1, i - 1)) +
 
-                weighted_contra_u.a12(j + 1, i) *
+                weighted_contra_u.a21(j + 1, i) *
                     (previous(k, j + 1, i + 1) - previous(k, j + 1, i)) +
 
-                weighted_contra_u.a12(j + 1, i - 1) *
+                weighted_contra_u.a21(j + 1, i - 1) *
                     (previous(k, j + 1, i) - previous(k, j + 1, i - 1)) -
 
-                weighted_contra_u.a12(j - 1, i) *
+                weighted_contra_u.a21(j - 1, i) *
                     (previous(k, j - 1, i + 1) - previous(k, j - 1, i)) -
 
-                weighted_contra_u.a12(j - 1, i - 1) *
+                weighted_contra_u.a21(j - 1, i - 1) *
                     (previous(k, j - 1, i) - previous(k, j - 1, i - 1))) /
             (real(4.0) * dq1 * dq2);
 

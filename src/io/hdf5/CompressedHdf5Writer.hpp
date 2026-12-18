@@ -51,7 +51,7 @@ class CompressedHdf5Writer {
         if (options.level < 0 || options.level > 9 || options.minimum_bytes == 0)
             throw std::invalid_argument("Invalid HDF5 compression level or minimum_bytes");
         // Open MPI 4.1.7's OMPIO stalls on successive filtered writes on this
-        // stack. submit.py selects ROMIO before MPI starts. Fail clearly for
+        // stack. The launcher selects the installed ROMIO component. Fail clearly for
         // manual multi-rank launches instead of hanging during output.
         char library[MPI_MAX_LIBRARY_VERSION_STRING];
         int length = 0, ranks = 1;
@@ -59,9 +59,9 @@ class CompressedHdf5Writer {
         MPI_Comm_size(comm, &ranks);
         const char* io = std::getenv("OMPI_MCA_io");
         if (ranks > 1 && std::string(library, length).find("Open MPI") != std::string::npos &&
-            (!io || std::string(io) != "romio321"))
-            throw std::runtime_error("Compressed HDF5 with Open MPI requires OMPI_MCA_io=romio321 "
-                "(or mpirun --mca io romio321); submit.py sets this automatically");
+            (!io || std::string(io).compare(0, 5, "romio") != 0))
+            throw std::runtime_error("Compressed HDF5 with Open MPI requires its ROMIO component. "
+                "Use submit.py or pass --mca io with the ROMIO component shown by ompi_info.");
         for (const auto filter : {H5Z_FILTER_SHUFFLE, H5Z_FILTER_DEFLATE, H5Z_FILTER_FLETCHER32}) {
             unsigned flags = 0;
             if (H5Zfilter_avail(filter) <= 0 || H5Zget_filter_info(filter, &flags) < 0 ||

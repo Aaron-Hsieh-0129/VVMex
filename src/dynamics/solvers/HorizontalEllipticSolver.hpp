@@ -13,16 +13,18 @@
 namespace VVM {
 namespace Dynamics {
 
-// Fixed-iteration shifted-Jacobi solver for
+struct HorizontalPcgWorkspace;
+
+// Horizontal potential solvers for
 //
 //     LaplaceBeltrami(solution) = right_hand_side.
 //
-// The caller must currently provide a compatible right-hand side with zero
-// area-weighted mean. The initial solution mean selects the constant gauge.
-// Explicit null-space projection and residual-based stopping will be added
-// separately after the basic metric solver is validated.
+// Shifted Jacobi preserves the fixed-sweep regression path. PCG projects
+// singular problems to zero area-weighted mean and checks the true residual.
 class HorizontalEllipticSolver {
 public:
+    enum class Method { Jacobi, PCG };
+
     struct Options {
         int iterations = 0;
         VVM::Real diagonal_shift = VVM::real(0.0);
@@ -34,6 +36,11 @@ public:
         // q2_plus : upper computational-q2 edge
         VVM::Real psi_q2_minus = VVM::real(0.0);
         VVM::Real psi_q2_plus = VVM::real(0.0);
+
+        Method method = Method::Jacobi;
+        double relative_tolerance = sizeof(Real) == sizeof(double) ? 1e-8 : 1e-4;
+        bool multigrid = false;
+        bool cuda_graph_multigrid = false;
     };
 
     HorizontalEllipticSolver(const Core::Grid& grid, Core::HaloExchanger& halo_exchanger);
@@ -53,9 +60,7 @@ public:
         const Core::Field<2>& right_hand_side, Core::Field<2>& solution, const Options& options);
 
     // Solve the Z-point streamfunction and T-point velocity potential together.
-    // They use different metric stencils but share one kernel launch and one
-    // batched halo exchange per iteration, preserving the current WindSolver
-    // communication pattern.
+    // Both methods share a batched halo exchange per iteration.
     void solve_at_z_and_t(const Core::Field<2>& right_hand_side_at_z,
         Core::Field<2>& solution_at_z,
         const Core::Field<2>& right_hand_side_at_t,
@@ -80,6 +85,14 @@ public:
         const Options& options);
 
 private:
+    std::shared_ptr<HorizontalPcgWorkspace> pcg_;
+    void solve_pcg(const Core::Field<2>* rhs_z,
+        Core::Field<2>* z,
+        const Core::Field<2>* rhs_t,
+        Core::Field<2>* t,
+        const Options& options,
+        bool free_slip = false);
+
     void validate_field_extents(const Core::Field<2>& field, const char* role) const;
     void validate_solve_arguments(const Core::Field<2>& right_hand_side,
         const Core::Field<2>& solution,

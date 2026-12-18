@@ -84,6 +84,19 @@ def tool_dirs():
     return dirs
 
 
+def cuda_versions(cache):
+    """Keep a versioned NVHPC MPI installation on its matching CUDA stack."""
+    sdk = cache["NVHPC_DIR"]
+    mpi = cache.get("VVM_MPI_ROOT", "")
+    prefix = os.path.join(sdk, "comm_libs", "")
+    if mpi.startswith(prefix):
+        version = mpi[len(prefix):].split(os.sep)[0]
+        if re.fullmatch(r"\d+\.\d+", version):
+            return [version]
+    root = os.path.join(sdk, "cuda")
+    return sorted(os.listdir(root), reverse=True) if os.path.isdir(root) else []
+
+
 def toolchain_bin_dirs(entry):
     """Executable directories of the compiler stack named by the preset.
 
@@ -104,15 +117,15 @@ def toolchain_bin_dirs(entry):
     cxx = cache.get("CMAKE_CXX_COMPILER", "")
     if cxx:
         add(os.path.dirname(cxx))
+    if cache.get("VVM_MPI_ROOT"):
+        add(os.path.join(cache["VVM_MPI_ROOT"], "bin"))
 
     nvhpc = cache.get("NVHPC_DIR", "")
     if nvhpc:
         add(os.path.join(nvhpc, "compilers", "bin"))
         # nvcc and friends, for a GPU preset that shells out to them.
-        cuda_root = os.path.join(nvhpc, "cuda")
-        if os.path.isdir(cuda_root):
-            for version in sorted(os.listdir(cuda_root), reverse=True):
-                add(os.path.join(cuda_root, version, "bin"))
+        for version in cuda_versions(cache):
+            add(os.path.join(nvhpc, "cuda", version, "bin"))
 
     return dirs
 
@@ -134,23 +147,30 @@ def toolchain_lib_dirs(entry, gpu):
             dirs.append(path)
 
     cxx = cache.get("CMAKE_CXX_COMPILER", "")
+    mpi = cache.get("VVM_MPI_ROOT", "")
     if "/ompi/bin/" in cxx:
-        hpcx = cxx.split("/ompi/bin/")[0]
-        for sub in ("ompi/lib", "ucx/lib", "sharp/lib",
+        mpi = os.path.dirname(os.path.dirname(cxx))
+    if mpi.endswith("/ompi"):
+        hpcx = os.path.dirname(mpi)
+        for sub in ("ompi/lib", "ucx/lib", "ucc/lib", "hcoll/lib", "sharp/lib",
                     "nccl_rdma_sharp_plugin/lib"):
             add(os.path.join(hpcx, sub))
+    if gpu and cache.get("NCCL_LIBRARY"):
+        add(os.path.dirname(cache["NCCL_LIBRARY"]))
 
     nvhpc = cache.get("NVHPC_DIR", "")
     if nvhpc:
         add(os.path.join(nvhpc, "compilers", "lib"))
-        add(os.path.join(nvhpc, "math_libs", "lib64"))
         # Not gated on `gpu`: HPC-X's OpenMPI is CUDA-aware, so even a CPU
         # build resolves libcudart.so.12 through it. Verified by running the
         # CPU binary in an environment containing only this file.
-        cuda_root = os.path.join(nvhpc, "cuda")
-        if os.path.isdir(cuda_root):
-            for version in sorted(os.listdir(cuda_root), reverse=True):
-                add(os.path.join(cuda_root, version, "lib64"))
+        versions = cuda_versions(cache)
+        if len(versions) == 1:
+            add(os.path.join(nvhpc, "math_libs", versions[0], "lib64"))
+        else:
+            add(os.path.join(nvhpc, "math_libs", "lib64"))
+        for version in versions:
+            add(os.path.join(nvhpc, "cuda", version, "lib64"))
 
     # The GCC runtime NVHPC binaries actually need. This is a property of the
     # machine's toolchain, not of one preset: blaze-cpu spells it out as
@@ -305,6 +325,16 @@ def main():
         # globalization sidesteps the probe; the runner needs no locale support.
         "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT=1",
     ]
+    # This runner runs all ranks on one node. HPC-X otherwise initializes
+    # CUDA even for CPU-only tests, contending with GPU builds and simulations.
+    if a.preset == "gaia-ntu-cpu":
+        lines.extend([
+            "OMPI_MCA_pml=ob1",
+            "OMPI_MCA_btl=self,sm",
+            "OMPI_MCA_osc=^ucx",
+            "OMPI_MCA_coll=^hcoll,ucc",
+            "OMPI_MCA_accelerator=null",
+        ])
     for key in ("PYTHONPATH", "LD_LIBRARY_PATH", "VVM_EXTRA_LD_LIBRARY_PATH", "HPCX_HOME",
                 "LIBRARY_PATH", "CMAKE_PREFIX_PATH", "PKG_CONFIG_PATH",
                 "INSTALL_DIR", "NVHPC_ROOT", "CUDA_HOME", "CUDA_ROOT",

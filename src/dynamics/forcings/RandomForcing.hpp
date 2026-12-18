@@ -15,7 +15,7 @@ public:
         const Core::Parameters& params);
 
     void initialize(Core::State& state);
-    void apply(Core::State& state);
+    bool apply(Core::State& state);
 
 private:
     const Utils::ConfigurationManager& config_;

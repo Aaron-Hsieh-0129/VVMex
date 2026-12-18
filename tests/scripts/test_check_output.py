@@ -15,6 +15,15 @@ class CheckOutputDigestTest(unittest.TestCase):
         with h5py.File(path, 'w') as output:
             output.create_dataset('state', data=values)
 
+    def test_float64_digest_normalizes_only_byte_order_and_signed_zero(self):
+        values = np.array([0., 1., -1.], dtype='>f8')
+        canonical = check_output.digest_values(values, 'float64')
+        self.assertEqual(canonical.tobytes(), np.array([0., 1., -1.], dtype='<f8').tobytes())
+        values[0] = -0.
+        self.assertEqual(canonical.tobytes(), check_output.digest_values(values, 'float64').tobytes())
+        values[1] = np.nextafter(1., 2.)
+        self.assertNotEqual(canonical.tobytes(), check_output.digest_values(values, 'float64').tobytes())
+
     def test_float32_digest_ignores_low_fp64_mantissa_bits(self):
         values = np.array([0.1, -3.25, 1.0e-12, 1.0e10], dtype=np.float64)
         adjacent = np.nextafter(values, np.full(values.shape, np.inf))

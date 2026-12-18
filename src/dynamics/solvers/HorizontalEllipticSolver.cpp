@@ -85,7 +85,8 @@ HorizontalEllipticSolver::validate_solve_arguments(const Core::Field<2>& right_h
         throw std::invalid_argument("HorizontalEllipticSolver requires options.iterations > 0.");
     }
 
-    if (!std::isfinite(options.diagonal_shift) || options.diagonal_shift < VVM::real(0.0)) {
+    if (options.method == Method::Jacobi &&
+        (!std::isfinite(options.diagonal_shift) || options.diagonal_shift < VVM::real(0.0))) {
 
         throw std::invalid_argument(
             "HorizontalEllipticSolver requires a finite nonnegative diagonal shift.");
@@ -138,6 +139,11 @@ HorizontalEllipticSolver::solve_at_t(
     const Core::Field<2>& right_hand_side, Core::Field<2>& solution, const Options& options) {
 
     validate_solve_arguments(right_hand_side, solution, options);
+
+    if (options.method == Method::PCG) {
+        solve_pcg(nullptr, nullptr, &right_hand_side, &solution, options);
+        return;
+    }
 
     const int halo = grid_.get_halo_cells();
     const int ny = grid_.get_local_total_points_y();
@@ -197,6 +203,11 @@ HorizontalEllipticSolver::solve_at_z(
     const Core::Field<2>& right_hand_side, Core::Field<2>& solution, const Options& options) {
 
     validate_solve_arguments(right_hand_side, solution, options);
+
+    if (options.method == Method::PCG) {
+        solve_pcg(&right_hand_side, &solution, nullptr, nullptr, options);
+        return;
+    }
 
     const int halo = grid_.get_halo_cells();
     const int ny = grid_.get_local_total_points_y();
@@ -266,6 +277,15 @@ HorizontalEllipticSolver::solve_at_z_and_t(const Core::Field<2>& right_hand_side
         throw std::invalid_argument(
             "HorizontalEllipticSolver requires distinct Z and T solution fields, "
             "and neither right-hand side may alias a solution field.");
+    }
+
+    if (options.method == Method::PCG) {
+        solve_pcg(&right_hand_side_at_z,
+            &solution_at_z,
+            &right_hand_side_at_t,
+            &solution_at_t,
+            options);
+        return;
     }
 
     const int halo = grid_.get_halo_cells();

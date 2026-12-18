@@ -28,6 +28,7 @@ void Functions<Real,DefaultDevice>
   const uview_2d<Spack>& ni_tend,
   const view_ice_table& ice_table_vals,
   const uview_1d<Scalar>& precip_ice_surf,
+  const uview_2d<Spack>& precip_ice_flux,
   const uview_1d<bool>& nucleationPossible,
   const uview_1d<bool>& hydrometeorsPresent,
   const P3Runtime& runtime_options)
@@ -53,7 +54,7 @@ void Functions<Real,DefaultDevice>
       ekat::subview(inv_dz, i), team, workspace, nk, ktop, kbot, kdir, dt, inv_dt,
       ekat::subview(qi, i), ekat::subview(qi_incld, i), ekat::subview(ni, i), ekat::subview(ni_incld, i),
       ekat::subview(qm, i), ekat::subview(qm_incld, i), ekat::subview(bm, i), ekat::subview(bm_incld, i), ekat::subview(qi_tend, i), ekat::subview(ni_tend, i),
-      ice_table_vals, precip_ice_surf(i), runtime_options);
+      ice_table_vals, precip_ice_surf(i), ekat::subview(precip_ice_flux, i), runtime_options);
 
  });
 }

@@ -1,4 +1,5 @@
 #pragma once
+#include "driver/StabilityDiagnostics.hpp"
 #include "dynamics/DynamicalCore.hpp"
 #include "physics/p3/VVM_p3_process_interface.hpp"
 #include "physics/cleo/VVM_cleo_process_interface.hpp"
@@ -44,6 +45,7 @@ private:
     std::vector<std::string> sfc_dynamics_vars_;
 
     Core::State& state_;
+    std::unique_ptr<StabilityDiagnostics> stability_;
 
     std::unique_ptr<Dynamics::DynamicalCore> dycore_;
     std::unique_ptr<Physics::VVM_P3_Interface> p3_;
@@ -99,6 +101,7 @@ private:
 
     bool field_cache_ready_ = false;
     void ensure_field_cache();
+    void apply_physical_vorticity_boundaries();
 };
 
 }

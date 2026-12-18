@@ -176,6 +176,13 @@ Initializer::initialize_state() const {
 
 void
 Initializer::initialize_background_state() const {
+    if (is_rll_spatial_atmosphere(config_)) {
+        validate_rll_idealized(config_, GridSpecification::from_config(config_));
+        pnetcdf_reader_->read_and_initialize(state_);
+        initialize_spatial_reference();
+        return;
+    }
+
     if (!is_rll_idealized(config_)) {
         // Preserve the ordinary VVMex reader order exactly: first the vertical
         // profile, then the spatial NetCDF state when one is configured.
@@ -479,9 +486,164 @@ Initializer::initialize_case_terrain() const {
     halo_exchanger_.exchange_halos(state_.get_field<2>("terrain_height"));
 }
 
+// The anelastic operators require a hydrostatic reference column. Use
+// active-cell area means from the spatial analysis only for this column.
+// dPi/dz = -g/(Cp theta_v), with the surface at z=0.
+void
+Initializer::initialize_spatial_reference() const {
+    const int h = grid_.get_halo_cells(), nz = grid_.get_local_total_points_z();
+    const Real rd = config_.get_value<Real>("constants.Rd");
+    const Real cp = config_.get_value<Real>("constants.Cp");
+    const Real g = config_.get_value<Real>("constants.gravity");
+    const Real p0 = config_.get_value<Real>("constants.P0");
+    const Real ps = config_.get_value<Real>("constants.PSFC");
+    const auto z = parameters_.z_mid.get_host_data();
+    const auto zu = parameters_.z_up.get_host_data();
+    auto host = [&](const char* name) { return state_.get_field<1>(name).get_host_data(); };
+    auto th = host("thbar"), q = host("qvbar"), t = host("Tbar"), tv = host("Tvbar");
+    auto pi = host("pibar"), p = host("pbar"), rho = host("rhobar");
+    auto piu = host("pibar_up"), pu = host("pbar_up"), ru = host("rhobar_up");
+    auto dp = host("dpbar_mid");
+    for (int k = 0; k < nz; ++k) {
+        const int level = std::clamp(k, h, nz - h - 1);
+        th(k) = th(level);
+        q(k) = q(level);
+        const Real theta_v = th(k) * (1 + real(.608) * q(k));
+        pi(k) = std::pow(ps / p0, rd / cp);
+        if (k >= h) {
+            const Real prev = th(k - 1) * (1 + real(.608) * q(k - 1));
+            pi(k) = pi(k - 1) - 2 * g * (z(k) - z(k - 1)) / (cp * (theta_v + prev));
+        }
+        if (!(pi(k) > 0 && th(k) > 0 && q(k) >= 0 && std::isfinite(theta_v))) {
+            throw std::runtime_error("Invalid NetCDF hydrostatic reference column.");
+        }
+        t(k) = th(k) * pi(k);
+        tv(k) = theta_v * pi(k);
+        p(k) = p0 * std::pow(pi(k), cp / rd);
+        rho(k) = p(k) / (rd * tv(k));
+    }
+    for (int k = 0; k < nz; ++k) {
+        const int next = std::min(k + 1, nz - 1);
+        const Real f = k >= h && k != next ? (zu(k) - z(k)) / (z(next) - z(k)) : 0;
+        piu(k) = pi(k) + f * (pi(next) - pi(k));
+        pu(k) = p0 * std::pow(piu(k), cp / rd);
+        ru(k) = 1 / ((1 - f) / rho(k) + f / rho(next));
+        dp(k) = k >= h ? pu(k - 1) - pu(k) : 0;
+    }
+    auto store = [&](const char* name, const auto& values) {
+        Kokkos::deep_copy(state_.get_field<1>(name).get_mutable_device_data(), values);
+    };
+    store("thbar", th);
+    store("qvbar", q);
+    store("Tbar", t);
+    store("Tvbar", tv);
+    store("pibar", pi);
+    store("pbar", p);
+    store("rhobar", rho);
+    store("pibar_up", piu);
+    store("pbar_up", pu);
+    store("rhobar_up", ru);
+    store("dpbar_mid", dp);
+}
+
+void
+Initializer::initialize_spatial_wind() const {
+    initialize_geographic_coordinates();
+    // Seed both time levels to avoid extrapolating from a zero streamfunction.
+    Kokkos::deep_copy(state_.get_field<2>("psinm1").get_mutable_device_data(),
+        state_.get_field<2>("psi").get_device_data());
+    BoundaryConditionManager bc(grid_);
+    Boundary::HorizontalBoundaryStencils wall(grid_);
+    auto& u = state_.get_field<3>("u");
+    auto& v = state_.get_field<3>("v");
+    auto& w = state_.get_field<3>("w");
+    wall.fill_regular_lat_lon_free_slip_physical_wind_halos(u, v);
+    bc.apply_zero_gradient(u);
+    bc.apply_zero_gradient(v);
+    bc.apply_horizontal_bcs(w);
+    bc.apply_dirichlet_zero(w);
+    Kokkos::deep_copy(state_.get_field<3>("W3DNM1").get_mutable_device_data(), w.get_device_data());
+    for (const char* name : {"th", "qv", "qc", "qi", "nc", "ni", "qr", "nr", "qm", "bm"}) {
+        if (state_.has_field(name)) {
+            auto& field = state_.get_field<3>(name);
+            bc.apply_horizontal_bcs(field);
+            if (field.get_name() == "th") {
+                bc.apply_zero_gradient(field);
+            }
+            else {
+                bc.apply_zero_gradient_bottom_zero_top(field);
+            }
+        }
+    }
+
+    initialize_mapped_curl();
+    auto& zeta = state_.get_field<3>("zeta");
+    halo_exchanger_.exchange_halos(zeta);
+    bc.apply_horizontal_bcs(zeta);
+    bc.apply_zero_gradient(zeta);
+}
+
+void
+Initializer::initialize_mapped_curl() const {
+    const int h = grid_.get_halo_cells(), nz = grid_.get_local_total_points_z();
+    const int ny = grid_.get_local_total_points_y(), nx = grid_.get_local_total_points_x();
+    const auto u = state_.get_field<3>("u").get_device_data();
+    const auto v = state_.get_field<3>("v").get_device_data();
+    const auto w = state_.get_field<3>("w").get_device_data();
+    auto xi = state_.get_field<3>("xi").get_mutable_device_data();
+    auto eta = state_.get_field<3>("eta").get_mutable_device_data();
+    const auto rdz = parameters_.rdz;
+    const auto flex_height_coef_up = parameters_.flex_height_coef_up.get_device_data();
+    auto& xf = state_.get_field<3>("xi_con");
+    auto& ef = state_.get_field<3>("eta_con");
+    const auto xc = xf.get_mutable_device_data(), ec = ef.get_mutable_device_data();
+    const auto operation =
+        Dynamics::Operators::make_generalized_terrain_device_view(grid_.geometry());
+    Kokkos::parallel_for("InitializeMappedVorticity",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {nz - h - 1, ny - h, nx - h}),
+        KOKKOS_LAMBDA(int k, int j, int i) {
+            const Real inverse_dz = rdz() * flex_height_coef_up(k);
+            xc(k, j, i) = operation.xi(u, v, w, inverse_dz, k, j, i);
+            ec(k, j, i) = operation.eta(u, v, w, inverse_dz, k, j, i);
+        });
+    // Constant physical profiles can have horizontal curl in a varying
+    // basis (e.g. a zonal wind on a sphere). Initialize top zeta as well.
+    const auto zz = state_.get_field<3>("zeta").get_mutable_device_data();
+    const auto inv_jz =
+        grid_.geometry().device_view(Geometry::HorizontalLocation::Z).inv_sqrt_g;
+    const Real rdq1 = real(1.0) / grid_.geometry().dq1(),
+               rdq2 = real(1.0) / grid_.geometry().dq2();
+    Kokkos::parallel_for("InitializeMappedVerticalVorticity",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {nz - h, ny - h, nx - h}),
+        KOKKOS_LAMBDA(int k, int j, int i) {
+            zz(k, j, i) = inv_jz(j, i) * ((operation.covariant_q2(u, v, k, j, i + 1) -
+                                              operation.covariant_q2(u, v, k, j, i)) *
+                                                 rdq1 -
+                                             (operation.covariant_q1(u, v, k, j + 1, i) -
+                                                 operation.covariant_q1(u, v, k, j, i)) *
+                                                 rdq2);
+        });
+    halo_exchanger_.exchange_multiple_halos(std::vector<Field<3>*>{&xf, &ef});
+    BoundaryConditionManager boundary(grid_);
+    boundary.apply_horizontal_vorticity_bcs(xf, ef);
+    const auto gu = grid_.geometry().device_view(Geometry::HorizontalLocation::U);
+    const auto gv = grid_.geometry().device_view(Geometry::HorizontalLocation::V);
+    Geometry::transform_staggered_vector<false>(xc,
+        ec,
+        xi,
+        eta,
+        gv.contravariant_to_physical,
+        gu.contravariant_to_physical,
+        real(-1.0));
+    canonical_horizontal_vorticity_initialized_ = true;
+}
+
 void
 Initializer::initialize_prognostic_state() const {
-    if (is_rll_idealized(config_)) {
+    if (is_rll_spatial_atmosphere(config_)) {
+        initialize_spatial_wind();
+    }
+    else if (is_rll_idealized(config_)) {
         initialize_barotropic_jet();
     }
     else {
@@ -1176,48 +1338,7 @@ Initializer::assign_vars() const {
             });
     }
     else {
-        auto& xf = state_.get_field<3>("xi_con");
-        auto& ef = state_.get_field<3>("eta_con");
-        const auto xc = xf.get_mutable_device_data(), ec = ef.get_mutable_device_data();
-        const auto operation =
-            Dynamics::Operators::make_generalized_terrain_device_view(grid_.geometry());
-        Kokkos::parallel_for("InitializeMappedVorticity",
-            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {nz - h - 1, ny - h, nx - h}),
-            KOKKOS_LAMBDA(int k, int j, int i) {
-                const Real inverse_dz = rdz() * flex_height_coef_up(k);
-                xc(k, j, i) = operation.xi(u, v, w, inverse_dz, k, j, i);
-                ec(k, j, i) = operation.eta(u, v, w, inverse_dz, k, j, i);
-            });
-        // Constant physical profiles can have horizontal curl in a varying
-        // basis (e.g. a zonal wind on a sphere). Initialize top zeta as well.
-        const auto zz = state_.get_field<3>("zeta").get_mutable_device_data();
-        const auto inv_jz =
-            grid_.geometry().device_view(Geometry::HorizontalLocation::Z).inv_sqrt_g;
-        const Real rdq1 = real(1.0) / grid_.geometry().dq1(),
-                   rdq2 = real(1.0) / grid_.geometry().dq2();
-        Kokkos::parallel_for("InitializeMappedVerticalVorticity",
-            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {nz - h, ny - h, nx - h}),
-            KOKKOS_LAMBDA(int k, int j, int i) {
-                zz(k, j, i) = inv_jz(j, i) * ((operation.covariant_q2(u, v, k, j, i + 1) -
-                                                  operation.covariant_q2(u, v, k, j, i)) *
-                                                     rdq1 -
-                                                 (operation.covariant_q1(u, v, k, j + 1, i) -
-                                                     operation.covariant_q1(u, v, k, j, i)) *
-                                                     rdq2);
-            });
-        halo_exchanger_.exchange_multiple_halos(std::vector<Field<3>*>{&xf, &ef});
-        BoundaryConditionManager boundary(grid_);
-        boundary.apply_horizontal_vorticity_bcs(xf, ef);
-        const auto gu = grid_.geometry().device_view(Geometry::HorizontalLocation::U);
-        const auto gv = grid_.geometry().device_view(Geometry::HorizontalLocation::V);
-        Geometry::transform_staggered_vector<false>(xc,
-            ec,
-            xi,
-            eta,
-            gv.contravariant_to_physical,
-            gu.contravariant_to_physical,
-            real(-1.0));
-        canonical_horizontal_vorticity_initialized_ = true;
+        initialize_mapped_curl();
     }
 
     // Assign pbar_up

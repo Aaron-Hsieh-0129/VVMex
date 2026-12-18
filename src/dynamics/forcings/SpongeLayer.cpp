@@ -1,6 +1,9 @@
 #include "SpongeLayer.hpp"
+#include "SpongeCoefficient.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include <iostream>
 #include <cmath>
+#include <stdexcept>
 
 namespace VVM {
 namespace Dynamics {
@@ -20,7 +23,12 @@ SpongeLayer::SpongeLayer(const Utils::ConfigurationManager& config,
     }
 
     damp_thermo_ = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_thermo", true);
-    damp_vort_ = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_vort", true);
+    // Keep top zeta and the top angular momentum budget on the same drag switch.
+    damp_top_zeta_ = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_vort", true);
+    damp_horizontal_vort_ = config.get_value<bool>(
+        "dynamics.forcings.sponge_layer.damp_horizontal_vort", damp_top_zeta_);
+    preserve_zonal_mean_eta_ = damp_horizontal_vort_ &&
+        config.get_value<bool>("dynamics.forcings.sponge_layer.preserve_zonal_mean_eta", false);
 }
 
 void
@@ -58,52 +66,101 @@ SpongeLayer::initialize(Core::State& state) {
         state.add_field<1>("CGR_vort", {nz});
     }
 
-    auto& CRAD = CRAD_;
-    CRAD = real(1.) /
-           config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.inv_CRAD", real(-1.));
-    VVM::Real sponge_layer_base =
+    const bool exponential = Core::sponge_profile(config_) == Core::SpongeProfile::Exponential;
+    const VVM::Real top_timescale =
+        config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.inv_CRAD", real(60.));
+    const VVM::Real base_timescale = exponential
+        ? config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.base_timescale_s", real(1800.))
+        : top_timescale;
+    const VVM::Real sponge_layer_base =
         config_.get_value<VVM::Real>("dynamics.forcings.sponge_layer.sponge_layer_base", -1);
+    // z_up at the last physical level is the model's upper boundary.
+    const VVM::Real sponge_layer_top = z_up_host(nz - h - 1);
+    if (!std::isfinite(top_timescale) || top_timescale <= real(0.) ||
+        !std::isfinite(base_timescale) || base_timescale <= real(0.) ||
+        !std::isfinite(sponge_layer_base) || !std::isfinite(sponge_layer_top) ||
+        sponge_layer_base < z_up_host(h - 1) || sponge_layer_base >= sponge_layer_top) {
+        throw std::runtime_error(
+            "Sponge layer requires positive finite relaxation times and a base below the model top "
+            "and at or above the lower boundary.");
+    }
+    CRAD_ = real(1.) / top_timescale;
 
     auto& k_start_thermo = k_start_thermo_;
-    for (int k = nz - h; k > h; k--) {
-        if (z_mid_host(k) < sponge_layer_base) {
-            k_start_thermo = k + 1;
-            break;
-        }
+    k_start_thermo = h;
+    while (k_start_thermo < nz - h && z_mid_host(k_start_thermo) < sponge_layer_base) {
+        ++k_start_thermo;
     }
 
     auto& k_start_vort = k_start_vort_;
-    for (int k = nz - h; k > h; k--) {
-        if (z_up_host(k) < sponge_layer_base) {
-            k_start_vort = k + 1;
-            break;
-        }
+    k_start_vort = h;
+    while (k_start_vort < nz - h && z_up_host(k_start_vort) < sponge_layer_base) {
+        ++k_start_vort;
+    }
+    if (preserve_zonal_mean_eta_ && k_start_vort < nz - h - 1) {
+        eta_row_sums_ = Kokkos::View<double*>("SpongeEtaRowSums",
+            (nz - h - 1 - k_start_vort) * grid_.get_global_points_y());
     }
 
     std::cout << "--- Initializing Sponge Layer --- " << std::endl;
+    if (grid_.get_mpi_rank() == 0) {
+        std::cout << "Sponge damping: xi/eta=" << (damp_horizontal_vort_ ? "on" : "off")
+                  << ", preserve zonal mean eta=" << (preserve_zonal_mean_eta_ ? "on" : "off")
+                  << ", top zeta=" << (damp_top_zeta_ ? "on" : "off")
+                  << ", thermodynamics=" << (damp_thermo_ ? "on" : "off") << std::endl;
+    }
     std::cout << "The sponge layer for thermo variables will start at k (physical grid) = "
-              << k_start_thermo - h << ", z = " << z_mid_host(k_start_thermo) << std::endl;
+              << k_start_thermo - h << std::endl;
     std::cout << "The sponge layer for vort variables will start at k (physical grid) = "
-              << k_start_vort - h << ", z = " << z_up_host(k_start_vort) << std::endl;
-
+              << k_start_vort - h << std::endl;
     auto& z_mid = params_.z_mid.get_device_data();
     auto& z_up = params_.z_up.get_device_data();
     auto& CGR_thermo = CGR_thermo_ref_.get(state, "CGR_thermo").get_mutable_device_data();
+    auto& CGR_vort = CGR_vort_ref_.get(state, "CGR_vort").get_mutable_device_data();
+    Kokkos::deep_copy(CGR_thermo, real(0.));
+    Kokkos::deep_copy(CGR_vort, real(0.));
+
+    if (!exponential) {
+        // Original VVM uses the same two midpoints for both ramps, including
+        // the vorticity rate evaluated at z_up. Preserve the operation order.
+        const Real base = z_mid_host(k_start_thermo - 1);
+        const Real top = z_mid_host(nz - h - 1);
+        const Real rate = CRAD_;
+        std::cout << "Linear sponge: base = " << sponge_layer_base
+                  << " m, reference midpoints = " << base << " and " << top
+                  << " m, top relaxation time = " << top_timescale << " s" << std::endl;
+        // A base above the highest midpoint leaves only the separate top-zeta drag.
+        if (k_start_thermo == nz - h) {
+            return;
+        }
+        Kokkos::parallel_for("linear_sponge_thermo",
+            Kokkos::RangePolicy<>(k_start_thermo, nz - h),
+            KOKKOS_LAMBDA(const int k) {
+                CGR_thermo(k) = rate * (z_mid(k) - base) / (top - base);
+            });
+        Kokkos::parallel_for("linear_sponge_vort",
+            Kokkos::RangePolicy<>(k_start_vort, nz - h),
+            KOKKOS_LAMBDA(const int k) {
+                CGR_vort(k) = rate * (z_up(k) - base) / (top - base);
+            });
+        return;
+    }
+
+    std::cout << "Exponential sponge: base = " << sponge_layer_base
+              << " m, top = " << sponge_layer_top << " m, relaxation times = "
+              << base_timescale << " s (base), " << top_timescale << " s (top)" << std::endl;
     Kokkos::parallel_for("assign_coefficient",
         Kokkos::RangePolicy<>(k_start_thermo, nz - h),
         KOKKOS_LAMBDA(const int k) {
-            CGR_thermo(k) = CRAD * (z_mid(k) - z_mid(k_start_thermo - 1)) /
-                            (z_mid(nz - h - 1) - z_mid(k_start_thermo - 1));
+            CGR_thermo(k) = sponge_damping_rate(
+                z_mid(k), sponge_layer_base, sponge_layer_top, base_timescale, top_timescale);
         });
 
-    auto& CGR_vort = CGR_vort_ref_.get(state, "CGR_vort").get_mutable_device_data();
     Kokkos::parallel_for("assign_coefficient",
         Kokkos::RangePolicy<>(k_start_vort, nz - h),
         KOKKOS_LAMBDA(const int k) {
-            // CGR_vort(k) = CRAD*(z_up(k)-z_mid(k_start_vort-1))/(z_mid(nz-h-1)-z_mid(k_start_vort-1));
-            // FIXME: This follows original VVM now, but I think the ratio should be considered carefully.
-            CGR_vort(k) = CRAD * (z_up(k) - z_mid(k_start_thermo - 1)) /
-                          (z_mid(nz - h - 1) - z_mid(k_start_thermo - 1));
+            CGR_vort(k) = sponge_damping_rate(
+                z_up(k), sponge_layer_base, sponge_layer_top, base_timescale, top_timescale);
         });
 }
 
@@ -111,8 +168,8 @@ template <size_t Dim>
 void
 SpongeLayer::calculate_tendencies(
     Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency) {
-    if (damp_vort_ == false &&
-        std::find(dynamics_vars_.begin(), dynamics_vars_.end(), var_name) != dynamics_vars_.end()) {
+    if ((!damp_horizontal_vort_ && (var_name == "xi" || var_name == "eta")) ||
+        (!damp_top_zeta_ && var_name == "zeta")) {
         return;
     }
     if (damp_thermo_ == false &&
@@ -147,6 +204,55 @@ SpongeLayer::calculate_tendencies(
     }
 
     if constexpr (Dim == 3) {
+        if (var_name == "eta" && preserve_zonal_mean_eta_) {
+            const int first = k_start_vort;
+            if (first >= k_end) {
+                return;
+            }
+            // One sum per active (level, global latitude). Pack all rows into
+            // one collective even when ranks partition both horizontal axes.
+            const auto sums = eta_row_sums_;
+            const int global_y = grid_.get_global_points_y();
+            const int global_x = grid_.get_global_points_x();
+            const int y0 = grid_.get_local_physical_start_y();
+            const int rows = ny - 2 * h;
+            const bool split_x = nx - 2 * h != global_x;
+            if (split_x && rows != global_y) {
+                Kokkos::deep_copy(sums, 0.0);
+            }
+            using Team = Kokkos::TeamPolicy<>;
+            Kokkos::parallel_for("SpongeEtaZonalSum",
+                Team((k_end - first) * rows, Kokkos::AUTO),
+                KOKKOS_LAMBDA(const Team::member_type& team) {
+                    const int level = team.league_rank() / rows;
+                    const int row = team.league_rank() % rows;
+                    double sum = 0.;
+                    Kokkos::parallel_reduce(Kokkos::TeamThreadRange(team, h, nx - h),
+                        [&](int i, double& acc) { acc += var(first + level, h + row, i); }, sum);
+                    Kokkos::single(Kokkos::PerTeam(team),
+                        [&]() { sums(level * global_y + y0 + row) = sum; });
+                });
+            if (split_x) {
+#if defined(ENABLE_NCCL)
+                halo_exchanger_.sum_device_doubles(sums.data(), sums.size());
+#else
+                Kokkos::fence();
+                auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), sums);
+                if (MPI_Allreduce(MPI_IN_PLACE, host.data(), static_cast<int>(sums.size()),
+                        MPI_DOUBLE, MPI_SUM, grid_.get_comm()) != MPI_SUCCESS) {
+                    throw std::runtime_error("Sponge eta zonal reduction failed");
+                }
+                Kokkos::deep_copy(sums, host);
+#endif
+            }
+            Kokkos::parallel_for("SpongeEtaAnomaly",
+                Kokkos::MDRangePolicy<Kokkos::Rank<3>>({first, h, h}, {k_end, ny - h, nx - h}),
+                KOKKOS_LAMBDA(int k, int j, int i) {
+                    const Real mean = sums((k - first) * global_y + y0 + j - h) / global_x;
+                    tend(k, j, i) -= CGR_vort(k) * (var(k, j, i) - mean);
+                });
+            return;
+        }
         if (var_name == "xi" || var_name == "eta") {
             Kokkos::parallel_for("Sponge_Tendency_" + var_name,
                 Kokkos::MDRangePolicy<Kokkos::Rank<3>>({{k_start_vort, h, h}},

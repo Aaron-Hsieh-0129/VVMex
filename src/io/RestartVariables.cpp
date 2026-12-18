@@ -252,20 +252,39 @@ append_restart_output_fields(const Utils::ConfigurationManager& config,
     const Core::State& state,
     std::vector<std::string> fields_to_output) {
 
+    // Surface drag persists between calls to the surface scheme.
+    append_unique_if_present(fields_to_output, state, "VEN2D");
+
+    // Keep solver history out of the public field list unless requested explicitly.
+    const auto add_internal = [&](const std::string& name) {
+        if (state.has_field(name) &&
+            std::find(fields_to_output.begin(), fields_to_output.end(), name) ==
+                fields_to_output.end()) {
+            append_unique(fields_to_output, "restart/" + name);
+        }
+    };
+    for (const char* name : {"psi", "psinm1", "chi", "chinm1", "W3DNM1"}) {
+        add_internal(name);
+    }
+    if (state.get_grid().geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
+        for (const char* name : {"xi_con", "eta_con", "u_con", "v_con"}) {
+            add_internal(name);
+        }
+    }
+
     if (!config.get_value<bool>("output.restart_capable", false)) {
         return fields_to_output;
     }
 
     const RestartVariables restart = infer_restart_variables(config, state);
 
-    for (const auto& name : restart.vars_1d) {
-        append_unique(fields_to_output, name);
-    }
-    for (const auto& name : restart.vars_2d) {
-        append_unique(fields_to_output, name);
-    }
-    for (const auto& name : restart.vars_3d) {
-        append_unique(fields_to_output, name);
+    for (const auto* names : {&restart.vars_1d, &restart.vars_2d, &restart.vars_3d}) {
+        for (const auto& name : *names) {
+            if (std::find(fields_to_output.begin(), fields_to_output.end(), "restart/" + name) ==
+                fields_to_output.end()) {
+                append_unique(fields_to_output, name);
+            }
+        }
     }
     return fields_to_output;
 }

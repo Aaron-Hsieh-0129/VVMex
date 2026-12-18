@@ -344,6 +344,7 @@ RegularLatLonGeometry::device_view_impl(const HorizontalLocation location) const
 
     result.sqrt_g_g_contra.a11 = GeometryField2D::varying_j(metrics.sqrt_g_g_contra_11);
     result.sqrt_g_g_contra.a12 = zero;
+    result.sqrt_g_g_contra.a21 = zero;
     result.sqrt_g_g_contra.a22 = GeometryField2D::varying_j(metrics.sqrt_g_g_contra_22);
 
     result.physical_to_contravariant.a11 =

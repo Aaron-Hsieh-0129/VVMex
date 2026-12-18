@@ -69,7 +69,7 @@ struct TemporaryConfig {
     }
 
     std::string
-    write() const {
+    write(bool affine = false) const {
         Json config = Json::parse(R"({
           "grid": {
             "horizontal": {
@@ -105,6 +105,12 @@ struct TemporaryConfig {
         // Keep this a valid RLL barotropic jet production configuration. Forward-Euler
         // consumption is tested independently below with TimeIntegrator; the barotropic jet
         // itself intentionally permits only the three AB2 vorticity terms above.
+        if (affine) {
+            config["simulation"]["idealized_test"] = "none";
+            config["grid"]["horizontal"]["geometry"] = {{"kind", "affine"}, {"dq1", 2},
+                {"dq2", 4}, {"basis", {1.0, 0.5, 0.25, 1.125}}};
+            config["physics"]["turbulence"]["enable_turbulence"] = true;
+        }
         const auto path = directory / "config.json";
         std::ofstream output(path);
         output << config.dump(2);
@@ -311,6 +317,73 @@ run_test(const std::string& path
     }
 
     Dynamics::DynamicalCore core(config, grid, params, state, halo, boundary);
+    if (grid.geometry().kind() == Core::Geometry::GeometryKind::Affine) {
+        const int h = grid.get_halo_cells();
+        const int top = dims[0] - h - 1;
+        const auto xi = state.get_field<3>("xi_con").get_mutable_device_data();
+        const auto eta = state.get_field<3>("eta_con").get_mutable_device_data();
+        Kokkos::deep_copy(params.dz_up.get_mutable_device_data(), real(4));
+        Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(7));
+        Kokkos::parallel_for("AffineSubtopVorticity",
+            Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {dims[1] - h, dims[2] - h}),
+            KOKKOS_LAMBDA(int j, int i) {
+                xi(top - 1, j, i) = i;
+                eta(top - 1, j, i) = j;
+            });
+        core.calculate_vorticity_tendencies();
+        core.update_vorticity(real(0));
+        // Constant J, omega^2 = -eta_con. The current layer must be ready
+        // before top diffusion reads it, even with no time advance.
+        const Real expected = real(7) + real(4) * (real(1) / 2 - real(1) / 4);
+        for (const char* name : {"zeta", "zeta_con"}) {
+            const auto zeta = state.get_field<3>(name).get_host_data();
+            require(zeta(top - 1, h + 2, h + 2) == expected,
+                "stale subtop zeta before turbulence on the affine grid");
+        }
+
+        // u^1 = 2 q2 + z, u^2 = q1 + 2 z, w = q1 + q2/4.
+        for (auto name : {"rhobar", "rhobar_up"}) {
+            Kokkos::deep_copy(state.get_field<1>(name).get_mutable_device_data(), real(1));
+        }
+        Kokkos::deep_copy(params.fact1_xi_eta.get_mutable_device_data(), real(1));
+        Kokkos::deep_copy(params.fact2_xi_eta.get_mutable_device_data(), real(1));
+        Kokkos::deep_copy(params.fact1_zeta.get_mutable_device_data(), real(0));
+        Kokkos::deep_copy(params.fact2_zeta.get_mutable_device_data(), real(1));
+        Kokkos::deep_copy(params.rdz, real(1));
+        Kokkos::deep_copy(state.get_field<3>("xi_con").get_mutable_device_data(), real(1));
+        Kokkos::deep_copy(state.get_field<3>("eta_con").get_mutable_device_data(), real(2));
+        Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(1));
+        const auto u = state.get_field<3>("u_con").get_mutable_device_data();
+        const auto v = state.get_field<3>("v_con").get_mutable_device_data();
+        const auto w = state.get_field<3>("w").get_mutable_device_data();
+        Kokkos::parallel_for("AffineTwistingWind",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {dims[0], dims[1], dims[2]}),
+            KOKKOS_LAMBDA(int k, int y, int x) {
+                u(k, y, x) = 8 * y + k;
+                v(k, y, x) = 2 * x + 2 * k;
+                w(k, y, x) = 2 * x + y;
+            });
+        // Contract the physical symmetric velocity gradient, then map back
+        // and remove the horizontal stretching contribution (zero here).
+        const Real curl = real(1.515625) - 2 * real(1.0625);
+        const Real ref[] = {
+            (real(0.78125) * curl - 2 * (4 + real(1.515625) * curl) + real(2.3203125)) / 2,
+            (2 * real(-0.78125) * curl - (2 - real(1.0625) * curl) - real(1.484375)) / 2,
+            (real(3.625) - 2 * real(4.0625)) / 4};
+        Vorticity operation(grid.geometry());
+        Core::Field<3> term("affine_twisting", dims);
+        const char* names[] = {"xi", "eta", "zeta"};
+        for (int n = 0; n < 3; ++n) {
+            term.set_to_zero();
+            operation.add_from_canonical_state(
+                state, grid, params, term, names[n], Vorticity::Term::Twisting);
+            const Real actual = term.get_host_data()(n == 2 ? top : h + 2, h + 2, h + 2);
+            require(std::abs(actual - ref[n]) < 32 * std::numeric_limits<Real>::epsilon(),
+                std::string("wrong affine twisting for ") + names[n] + ", expected " +
+                    std::to_string(ref[n]) + ", got " + std::to_string(actual));
+        }
+        return;
+    }
     Vorticity reference(grid.geometry());
     Dynamics::Operators::GeneralizedBuoyancy buoyancy(grid.geometry());
     Core::Field<3> part("canonical_term_reference",
@@ -566,6 +639,49 @@ run_test(const std::string& path
             "physical export modified canonical prognostic storage");
     }
 
+    {
+        const int h = grid.get_halo_cells();
+        const int top = dims[0] - h - 1;
+        const int j = h + 2, i = h + 2;
+        const auto& geom = grid.geometry();
+        const Real dx = geom.dq1(), dy = geom.dq2();
+        const auto gu = geom.device_view(Core::Geometry::HorizontalLocation::U);
+        const auto gv = geom.device_view(Core::Geometry::HorizontalLocation::V);
+        for (auto name : {"rhobar", "rhobar_up"}) {
+            Kokkos::deep_copy(state.get_field<1>(name).get_mutable_device_data(), real(1));
+        }
+        for (auto name : {"u_con", "v_con"}) {
+            state.get_field<3>(name).set_to_zero();
+        }
+        Kokkos::deep_copy(params.fact1_zeta.get_mutable_device_data(), real(0));
+        Kokkos::deep_copy(params.fact2_zeta.get_mutable_device_data(), real(1));
+        Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(0.25));
+        Kokkos::deep_copy(state.get_field<3>("xi_con").get_mutable_device_data(), real(0.125));
+        Kokkos::deep_copy(state.get_field<3>("eta_con").get_mutable_device_data(), real(0.0625));
+        const auto w = state.get_field<3>("w").get_mutable_device_data();
+        Kokkos::View<Real*> expected("twisting_reference", 3);
+        Kokkos::parallel_for("SetTwistingW",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {dims[0], dims[1], dims[2]}),
+            KOKKOS_LAMBDA(int k, int y, int x) {
+                w(k, y, x) = k < top ? Real(2 * x + y) : real(0);
+            });
+        Kokkos::parallel_for("ReferenceTwisting", 1, KOKKOS_LAMBDA(int) {
+            expected(0) = real(0.0625) * (real(1) / gu.g_cov.a11(j, i) +
+                real(1) / gu.g_cov.a11(j + 1, i)) * real(2) / dx;
+            expected(1) = -real(0.125) / (gv.g_cov.a22(j, i) * dy);
+            expected(2) = real(0.25) * (real(0.125) * real(2) / dx - real(0.0625) / dy);
+        });
+        const auto ref = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), expected);
+        for (int n = 0; n < 3; ++n) {
+            part.set_to_zero();
+            reference.add_from_canonical_state(
+                state, grid, params, part, equations[n], Vorticity::Term::Twisting);
+            const Real value = part.get_host_data()(n == 2 ? top : h + 1, j, i);
+            require(std::abs(value - ref(n)) < real(128) * std::numeric_limits<Real>::epsilon() *
+                        std::abs(ref(n)), "Takacs twisting lost the w gradient or VVM eta sign");
+        }
+    }
+
     std::cout << "PASS: RLL tendency evaluation preserves prognostic state; "
                  "AB2 histories and isolated mixed AB2/FE explicit-target updates are canonical; "
                  "physical/canonical halo round trips passed";
@@ -599,8 +715,10 @@ main(int argc, char** argv) {
         require(ncclGetUniqueId(&id) == ncclSuccess, "NCCL unique id failed");
         require(ncclCommInitRank(&comm, 1, id, 0) == ncclSuccess, "NCCL initialization failed");
         run_test(temporary.write(), comm, Kokkos::Cuda().cuda_stream());
+        run_test(temporary.write(true), comm, Kokkos::Cuda().cuda_stream());
 #else
         run_test(temporary.write());
+        run_test(temporary.write(true));
 #endif
     }
     catch (const std::exception& error) {

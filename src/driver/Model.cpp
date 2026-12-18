@@ -14,6 +14,13 @@ Model::Model(const Utils::ConfigurationManager& config,
     : config_(config), params_(params), grid_(grid), state_(state), halo_exchanger_(halo_exchanger),
       bc_manager_(grid, grid.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
     VVM::Real dt_s = params_.get_value_host(params_.dt);
+    if (config_.get_value<bool>("performance.stability_diagnostics", false)) {
+        if (grid_.geometry().kind() != Core::Geometry::GeometryKind::RegularLatLon) {
+            throw std::invalid_argument(
+                "Stability diagnostics require a regular latitude-longitude grid.");
+        }
+        stability_ = std::make_unique<StabilityDiagnostics>(grid_);
+    }
 
     std::string mode = config_.get_value<std::string>("simulation.idealized_test", "none");
     std::vector<std::string> no_solver_mode = {"advection_u",
@@ -156,6 +163,9 @@ Model::init() {
 
     if (p3_) {
         p3_->initialize(state_);
+        if (Core::is_rll_spatial_atmosphere(config_)) {
+            p3_->refresh_total_condensate(state_);
+        }
     }
     if (cleo_) {
         cleo_->initialize(state_);
@@ -205,24 +215,7 @@ Model::init() {
             }
         }
 
-        // ---------------------------------------------------------
-        // Physical vorticity
-        // ---------------------------------------------------------
-        halo_exchanger_.exchange_multiple_halos(dynamics_boundary_fields_);
-        for (const auto& target : dynamics_boundary_targets_) {
-            if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian &&
-                target.name != "xi" && target.name != "eta") {
-                bc_manager_.apply_horizontal_bcs(*target.field);
-            }
-            if (target.name == "zeta") {
-                // Both wind solvers use physical top zeta as the horizontal
-                // elliptic right-hand side. Preserve it across a restart.
-                bc_manager_.apply_zero_gradient(*target.field);
-            }
-            else {
-                bc_manager_.apply_vorticity_bc(*target.field);
-            }
-        }
+        apply_physical_vorticity_boundaries();
 
         // qp is diagnostic and is not part of the checkpoint.
         if (p3_) {
@@ -268,6 +261,15 @@ Model::init() {
         if (!initializer.restored_canonical_horizontal_state()) {
             dycore_->update_contravariant_wind_shadow_state();
         }
+        if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
+            bc_manager_.apply_zero_gradient(state_.get_field<3>("u_con"));
+            bc_manager_.apply_zero_gradient(state_.get_field<3>("v_con"));
+        }
+    }
+    else if (Core::is_rll_spatial_atmosphere(config_)) {
+        // Keep the observed staggered winds through step zero. The first
+        // recovery seeds the channel circulation from this physical wind.
+        dycore_->update_contravariant_wind_shadow_state();
     }
     else if (wind_solver_ &&
              (config_.get_value<bool>("initial_conditions.diagnose_wind_from_vorticity", false) ||
@@ -281,6 +283,23 @@ Model::init() {
 
     if (restart_enabled) {
         dycore_->initialize_restart_history(initializer.restored_canonical_horizontal_state());
+    }
+}
+
+void
+Model::apply_physical_vorticity_boundaries() {
+    halo_exchanger_.exchange_multiple_halos(dynamics_boundary_fields_);
+    for (const auto& target : dynamics_boundary_targets_) {
+        if (target.name == "zeta") {
+            if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
+                bc_manager_.apply_horizontal_bcs(*target.field);
+            }
+            // Top zeta is the streamfunction RHS on the highest wind level.
+            bc_manager_.apply_zero_gradient(*target.field);
+        }
+        else {
+            bc_manager_.apply_vorticity_bc(*target.field);
+        }
     }
 }
 
@@ -357,6 +376,13 @@ Model::ensure_field_cache() {
 void
 Model::run_step(VVM::Real dt) {
     ensure_field_cache();
+    using Stage = StabilityDiagnostics::Stage;
+    const auto report = [&](Stage stage) {
+        if (stability_) {
+            VVM::Utils::Timer timer("stability_diagnostics");
+            stability_->report(stage, state_, params_, dt);
+        }
+    };
 
     size_t current_step = state_.get_step();
     VVM::Real current_time = state_.get_time();
@@ -409,13 +435,23 @@ Model::run_step(VVM::Real dt) {
 
     if (random_forcing_) {
         VVM::Utils::Timer timer("random_perturbation");
-        random_forcing_->apply(state_);
+        // P3 exchanges th before the next horizontal stencil.
+        if (random_forcing_->apply(state_) && !p3_) {
+            auto& th = state_.get_field<3>("th");
+            halo_exchanger_.exchange_halos(th);
+            bc_manager_.apply_horizontal_bcs(th);
+            bc_manager_.apply_zero_gradient(th);
+        }
     }
 
     // P3 Microphysics based on (t+1) thermodynamics variables
     if (p3_) {
-        VVM::Utils::Timer timer("p3");
-        p3_->run(state_, dt);
+        report(Stage::BeforeP3);
+        {
+            VVM::Utils::Timer timer("p3");
+            p3_->run(state_, dt);
+        }
+        report(Stage::AfterP3);
     }
 
     if (cleo_) {
@@ -634,36 +670,25 @@ Model::run_step(VVM::Real dt) {
 
     if (turbulence_ || sponge_layer_ || enable_surface_process_ || area_mean_nudging_) {
         VVM::Utils::Timer timer("halo_exchange");
-        halo_exchanger_.exchange_multiple_halos(dynamics_boundary_fields_);
-        for (const auto& target : dynamics_boundary_targets_) {
-            if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian &&
-                target.name != "xi" && target.name != "eta") {
-                bc_manager_.apply_horizontal_bcs(*target.field);
-            }
-            if (target.name == "zeta" &&
-                grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
-                // Mapped dynamics advance physical top zeta as the horizontal elliptic
-                // right-hand side. Keep that value for the wind recovery.
-                bc_manager_.apply_zero_gradient(*target.field);
-            }
-            else {
-                bc_manager_.apply_vorticity_bc(*target.field);
-            }
-        }
+        apply_physical_vorticity_boundaries();
         dycore_->compute_zeta_vertical_structure(state_);
 
         dycore_->finish_physical_vorticity_update();
     }
 
     if (wind_solver_) {
-        VVM::Utils::Timer timer("dynamics_wind_total");
-        if (predict_uvtopmn_) {
-            dycore_->compute_uvtopmn();
+        report(Stage::BeforeWind);
+        {
+            VVM::Utils::Timer timer("dynamics_wind_total");
+            if (predict_uvtopmn_) {
+                dycore_->compute_uvtopmn();
+            }
+            if (area_mean_nudging_) {
+                area_mean_nudging_->apply_uvtopmn(state_, dt);
+            }
+            dycore_->compute_wind_fields();
         }
-        if (area_mean_nudging_) {
-            area_mean_nudging_->apply_uvtopmn(state_, dt);
-        }
-        dycore_->compute_wind_fields();
+        report(Stage::AfterWind);
     }
     {
         VVM::Utils::Timer timer("dynamics_diagnostics");

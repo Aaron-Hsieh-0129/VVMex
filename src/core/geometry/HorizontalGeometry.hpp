@@ -47,9 +47,7 @@ struct HorizontalDomainLayout {
 //     [ a11  a12 ]
 //     [ a12  a22 ]
 //
-// Used for:
-//   - the covariant metric g_ij
-//   - the Jacobian-weighted contravariant metric J*g^ij
+// Used for the covariant metric g_ij.
 struct SymmetricTensorDeviceView {
     GeometryField2D a11;
     GeometryField2D a12;
@@ -85,8 +83,9 @@ struct SymmetricTensorDeviceView {
 //     [ a11  a12 ]
 //     [ a21  a22 ]
 //
-// This is used for transformations between computational contravariant
-// components and physical tangent-plane components.
+// Used for basis transformations and the two rows of the discrete J*g^ij.
+// A pointwise inverse metric is symmetric. Keep the two mixed coefficients
+// independent so each discrete flux can use its own sampling.
 struct Matrix2DeviceView {
     GeometryField2D a11;
     GeometryField2D a12;
@@ -176,7 +175,7 @@ struct HorizontalGeometryDeviceView {
     GeometryField2D inv_sqrt_g;
 
     SymmetricTensorDeviceView g_cov;
-    SymmetricTensorDeviceView sqrt_g_g_contra;
+    Matrix2DeviceView sqrt_g_g_contra;
 
     Matrix2DeviceView physical_to_contravariant;
     Matrix2DeviceView contravariant_to_physical;
@@ -211,6 +210,12 @@ struct HorizontalGeometryDeviceView {
     VVM::Real
     g_contra_12(const int j, const int i) const noexcept {
         return inv_sqrt_g(j, i) * sqrt_g_g_contra.a12(j, i);
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    VVM::Real
+    g_contra_21(const int j, const int i) const noexcept {
+        return inv_sqrt_g(j, i) * sqrt_g_g_contra.a21(j, i);
     }
 
     KOKKOS_INLINE_FUNCTION

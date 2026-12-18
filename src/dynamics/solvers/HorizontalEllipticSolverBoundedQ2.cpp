@@ -51,6 +51,16 @@ HorizontalEllipticSolver::solve_bounded_q2_free_slip_at_z_and_t(
                                     "requires periodic q1 and bounded q2 topology.");
     }
 
+    if (options.method == Method::PCG) {
+        solve_pcg(&right_hand_side_at_z,
+            &solution_at_z,
+            &right_hand_side_at_t,
+            &solution_at_t,
+            options,
+            true);
+        return;
+    }
+
     Core::Boundary::HorizontalBoundaryStencils boundary(grid_);
 
     Core::Field<2>* current_at_z = &solution_at_z;

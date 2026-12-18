@@ -1,14 +1,18 @@
 // Turbulence scheme for Shuts & Grey (1994)
 
 #include "TurbulenceProcess.hpp"
+#include "UnitHorizontalDiffusionRate.hpp"
+#include "core/boundary/HorizontalBoundaryStencils.hpp"
 #include "core/geometry/GeometryKind.hpp"
 #include "core/geometry/HorizontalLocation.hpp"
+#include "core/initialization/StartupCollectives.hpp"
 #include "dynamics/operators/HorizontalFluxDivergence.hpp"
 #include "dynamics/operators/HorizontalScalarGradient.hpp"
 
 #include <iostream>
 #include <cmath>
 #include <algorithm>
+#include <limits>
 
 namespace VVM {
 namespace Physics {
@@ -149,7 +153,7 @@ horizontal_strain_at_z(const U1View& u1,
 
 KOKKOS_INLINE_FUNCTION
 VVM::Real
-physical_horizontal_strain_norm_squared(const CovariantHorizontalStrain& strain,
+physical_normal_strain_norm_squared(const CovariantHorizontalStrain& strain,
     const TurbulenceGeometryDeviceView& geom,
     const int j,
     const int i) noexcept {
@@ -160,12 +164,10 @@ physical_horizontal_strain_norm_squared(const CovariantHorizontalStrain& strain,
 
     const VVM::Real p11 =
         b11 * b11 * strain.r11 + VVM::real(2.0) * b11 * b21 * strain.r12 + b21 * b21 * strain.r22;
-    const VVM::Real p12 =
-        b11 * b12 * strain.r11 + (b11 * b22 + b21 * b12) * strain.r12 + b21 * b22 * strain.r22;
     const VVM::Real p22 =
         b12 * b12 * strain.r11 + VVM::real(2.0) * b12 * b22 * strain.r12 + b22 * b22 * strain.r22;
 
-    return p11 * p11 + VVM::real(2.0) * p12 * p12 + p22 * p22;
+    return p11 * p11 + p22 * p22;
 }
 
 KOKKOS_INLINE_FUNCTION
@@ -182,6 +184,41 @@ physical_horizontal_shear_12(const CovariantHorizontalStrain& strain,
     return b11 * b12 * strain.r11 + (b11 * b22 + b21 * b12) * strain.r12 + b21 * b22 * strain.r22;
 }
 
+struct UnitVerticalDiffusionRate {
+    Core::Field<1>::ViewType rho, rho_up, flex_mid, flex_up;
+    Real inverse_dz_squared;
+    int top_k;
+
+    KOKKOS_INLINE_FUNCTION void
+    operator()(const int k, Real& maximum) const {
+        if (!(rho(k) > real(0.0))) {
+            maximum = Kokkos::Experimental::infinity_v<Real>;
+            return;
+        }
+        // Scalar interior rows and the closed-top zeta/scalar row.
+        Real scalar_rate = flex_mid(k) * flex_up(k - 1) * rho_up(k - 1) /
+                           rho(k) * inverse_dz_squared;
+        Real vorticity_rate = real(0.0);
+        if (k < top_k) {
+            scalar_rate += flex_mid(k) * flex_up(k) * rho_up(k) /
+                           rho(k) * inverse_dz_squared;
+            if (!(rho_up(k) > real(0.0))) {
+                maximum = Kokkos::Experimental::infinity_v<Real>;
+                return;
+            }
+            // Both physical xi and eta have this staggered vertical row.
+            vorticity_rate = flex_up(k) / rho_up(k) * inverse_dz_squared *
+                             (flex_mid(k + 1) * rho(k + 1) + flex_mid(k) * rho(k));
+        }
+        if (!Kokkos::isfinite(scalar_rate) || !Kokkos::isfinite(vorticity_rate) ||
+            scalar_rate < real(0.0) || vorticity_rate < real(0.0)) {
+            maximum = Kokkos::Experimental::infinity_v<Real>;
+            return;
+        }
+        maximum = Kokkos::max(maximum, Kokkos::max(scalar_rate, vorticity_rate));
+    }
+};
+
 } // namespace
 
 TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
@@ -193,6 +230,25 @@ TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
       masks_(grid.get_local_total_points_z(),
           grid.get_local_total_points_y(),
           grid.get_local_total_points_x()) {
+    critmn_ = config_.get_value<Real>("physics.turbulence.minimum_diffusivity_m2_s", real(1.0));
+    if (!std::isfinite(critmn_) || critmn_ < real(0.0)) {
+        throw std::invalid_argument(
+            "physics.turbulence.minimum_diffusivity_m2_s must be finite and nonnegative.");
+    }
+    coefficient_cap_enabled_ =
+        config_.get_value<bool>("physics.turbulence.coefficient_cap.enable", false);
+    coefficient_cap_safety_factor_ =
+        config_.get_value<Real>("physics.turbulence.coefficient_cap.safety_factor", real(0.8));
+    if (coefficient_cap_enabled_ &&
+        (!std::isfinite(coefficient_cap_safety_factor_) ||
+            coefficient_cap_safety_factor_ <= real(0.0) ||
+            coefficient_cap_safety_factor_ >= real(1.0))) {
+        throw std::invalid_argument("Turbulence coefficient_cap.safety_factor must be between 0 and 1.");
+    }
+    if (coefficient_cap_enabled_ &&
+        grid_.geometry().kind() == Core::Geometry::GeometryKind::Cartesian) {
+        throw std::invalid_argument("The turbulence coefficient cap requires generalized dynamics.");
+    }
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
         // Allocate/upload once, outside the timestep and any graph capture.
         divergence_ = decltype(divergence_)("Turbulence horizontal divergence");
@@ -295,10 +351,71 @@ TurbulenceProcess::initialize(Core::State& state) {
     vk_ = 0.4;
     deld_ = std::pow(dx_ * dy_ * dz_, 1.0 / 3.0);
     ramd0s_ = std::pow(0.23 * deld_, 2.0);
-    critmn_ = 1.0;
+    if (grid_.get_mpi_rank() == 0) {
+        std::cout << "[Turbulence] RKM/RKH minimum_m2_s=" << critmn_
+                  << " coefficient_cap=" << (coefficient_cap_enabled_ ? "on" : "off")
+                  << std::endl;
+    }
 
     init_boundary_masks(state);
+    if (coefficient_cap_enabled_) {
+        initialize_coefficient_cap(state);
+    }
     return;
+}
+
+void
+TurbulenceProcess::initialize_coefficient_cap(Core::State& state) {
+    const int h = grid_.get_halo_cells();
+    const int nx = grid_.get_local_physical_points_x();
+    const int ny = grid_.get_local_physical_points_y();
+    const int top_k = grid_.get_local_total_points_z() - h - 1;
+    const detail::UnitHorizontalDiffusionRate horizontal{divergence_, h, nx};
+    const UnitVerticalDiffusionRate vertical{state.get_field<1>("rhobar").get_device_data(),
+        state.get_field<1>("rhobar_up").get_device_data(),
+        params_.flex_height_coef_mid.get_device_data(),
+        params_.flex_height_coef_up.get_device_data(), rdz2_, top_k};
+    Real local[2], global[2];
+    Kokkos::parallel_reduce("UnitHorizontalTurbulenceDiffusionRate",
+        Kokkos::RangePolicy<>(0, nx * ny), horizontal, Kokkos::Max<Real>(local[0]));
+    Kokkos::parallel_reduce("UnitVerticalTurbulenceDiffusionRate",
+        Kokkos::RangePolicy<>(h, top_k + 1), vertical, Kokkos::Max<Real>(local[1]));
+    // Compute ranks only: IO-server ranks never enter this initialization.
+#if defined(ENABLE_NCCL)
+    Kokkos::View<Real*> send("turbulence cap local rates", 2),
+        receive("turbulence cap global rates", 2);
+    Kokkos::deep_copy(send, Kokkos::View<const Real*, Kokkos::HostSpace>(local, 2));
+    Core::StartupCollectives::check_nccl(ncclAllReduce(send.data(), receive.data(),
+        2, VVM_NCCL_REAL, ncclMax, state.get_nccl_comm(), state.get_cuda_stream()));
+    Core::StartupCollectives::finish(state.get_cuda_stream());
+    Kokkos::deep_copy(Kokkos::View<Real*, Kokkos::HostSpace>(global, 2), receive);
+#else
+    MPI_Allreduce(local, global, 2, VVM_MPI_REAL, MPI_MAX, grid_.get_cart_comm());
+#endif
+    unit_diffusion_rate_bound_ = global[0] + global[1];
+    if (!std::isfinite(unit_diffusion_rate_bound_) ||
+        unit_diffusion_rate_bound_ <= real(0.0)) {
+        throw std::runtime_error("Invalid geometry or reference profiles for turbulence coefficient cap.");
+    }
+    if (grid_.get_mpi_rank() == 0) {
+        const Real dt = params_.get_value_host(params_.dt);
+        std::cout << "[Turbulence] Coefficient cap enabled: safety_factor="
+                  << coefficient_cap_safety_factor_ << " horizontal_unit_rate=" << global[0]
+                  << " vertical_unit_rate=" << global[1]
+                  << " dt_s=" << dt << " Km_Kh_cap_m2_s=" << diffusivity_cap(dt)
+                  << "; closure formula and physics schedules unchanged" << std::endl;
+    }
+}
+
+Real
+TurbulenceProcess::diffusivity_cap(Real dt) const {
+    if (!coefficient_cap_enabled_) {
+        return std::numeric_limits<Real>::infinity();
+    }
+    if (!std::isfinite(dt) || dt <= real(0.0) || unit_diffusion_rate_bound_ <= real(0.0)) {
+        throw std::logic_error("A positive timestep and initialized turbulence coefficient cap are required.");
+    }
+    return coefficient_cap_safety_factor_ / (dt * unit_diffusion_rate_bound_);
 }
 
 void
@@ -928,11 +1045,11 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
 
     const auto& R_xi = R_xi_ref_.get(state, "R_xi").get_device_data();
     const auto& R_eta = R_eta_ref_.get(state, "R_eta").get_device_data();
-
+    const auto& R_zeta = R_zeta_ref_.get(state, "R_zeta").get_device_data();
     const auto& th = th_ref_.get(state, "th").get_device_data();
 
     const auto& z_mid = params_.z_mid.get_device_data();
-    const auto& dz_mid = params_.dz_mid.get_device_data();
+    const Real dz = dz_;
 
     const auto& flex_height_coef_mid = params_.flex_height_coef_mid.get_device_data();
     const auto& flex_height_coef_up = params_.flex_height_coef_up.get_device_data();
@@ -949,6 +1066,8 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
     const VVM::Real grav = grav_;
     const VVM::Real vk = vk_;
     const VVM::Real critmn = critmn_;
+    const bool limit_coefficients = coefficient_cap_enabled_;
+    const Real stable_coefficient_cap = diffusivity_cap(dt);
 
     const auto masks = masks_;
 
@@ -961,9 +1080,12 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
         KOKKOS_LAMBDA(const int k, const int j, const int i) {
             const auto horizontal_strain = horizontal_strain_at_t(u1, u2, k, j, i, geom_t);
 
-            const VVM::Real horizontal_term =
-                real(0.5) *
-                physical_horizontal_strain_norm_squared(horizontal_strain, geom_t, j, i);
+            // Project normal strain at T and shear at Z before averaging the squares.
+            const auto square = [](Real x) { return x * x; };
+            const Real horizontal_term =
+                real(0.5) * physical_normal_strain_norm_squared(horizontal_strain, geom_t, j, i) +
+                real(0.25) * (square(R_zeta(k, j - 1, i - 1)) + square(R_zeta(k, j - 1, i)) +
+                                 square(R_zeta(k, j, i - 1)) + square(R_zeta(k, j, i)));
 
             const VVM::Real vertical_shear_term =
                 real(0.25) *
@@ -993,19 +1115,17 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
 
             const VVM::Real DDY = DDY_top + DDY_bot;
 
-            // Physical horizontal area:
-            //
-            // dA = sqrt(g) dq1 dq2
-            //
-            // This remains valid when g12 != 0.
+            // Cartesian closure uses nominal dz even on a stretched vertical grid.
             const VVM::Real horizontal_cell_area = geom_t.sqrt_g(j, i) * geom_t.dq1 * geom_t.dq2;
 
             const VVM::Real deld =
-                Kokkos::pow(horizontal_cell_area * dz_mid(k), real(1.0) / real(3.0));
+                Kokkos::pow(horizontal_cell_area * dz, real(1.0) / real(3.0));
 
             const VVM::Real ramd0s = Kokkos::pow(real(0.23) * deld, real(2.0));
 
-            const VVM::Real critmx = real(0.8) * deld * deld / dt;
+            const Real volume_cap = real(0.8) * deld * deld / dt;
+            const Real critmx = limit_coefficients
+                                    ? Kokkos::min(volume_cap, stable_coefficient_cap) : volume_cap;
 
             const VVM::Real z = z_mid(k);
 
@@ -1051,8 +1171,15 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
             rkh(k, j, i) = rkh_val;
         });
 
-    halo_exchanger_.exchange_halos(RKM_ref_.get(state, "RKM"));
-    halo_exchanger_.exchange_halos(RKH_ref_.get(state, "RKH"));
+    auto& km = RKM_ref_.get(state, "RKM");
+    auto& kh = RKH_ref_.get(state, "RKH");
+    halo_exchanger_.exchange_halos(km);
+    halo_exchanger_.exchange_halos(kh);
+    if (grid_.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Bounded) {
+        Core::Boundary::HorizontalBoundaryStencils wall(grid_);
+        wall.fill_physical_q2_neumann_halos(km);
+        wall.fill_physical_q2_neumann_halos(kh);
+    }
 }
 
 void

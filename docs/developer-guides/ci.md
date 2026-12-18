@@ -71,7 +71,10 @@ ruff check --select E9,F63,F7,F82 submit.py tools/*.py tests/scripts/*.py
 
 A clean CPU build plus `ctest` covering the default tier, CLEO coupling, and
 multi-rank tests. The default tier includes the unit tests, HDF5 precision
-cases, and seven dynamical-core regressions against `tests/baselines_cpu/`.
+cases, and seven dynamical-core regressions. CPU, GPU and nightly CI set
+`VVM_DETERMINISTIC_FP=ON` and share `tests/references_deterministic/`.
+The [reproducibility guide](reproducibility.md) describes seed selection,
+arithmetic and the procedure for updating a reference.
 
 Enabling a tier is a **configure-time** decision (see `tests/cmake/TestOptions.cmake`
 and the selection examples in `tests/README.md`), so `ctest` with no arguments is already the right
@@ -86,10 +89,8 @@ reused tree can keep objects holding a stale class layout.
 ### `gpu-tests.yml` — the reference backend
 
 The same shape as the CPU gate, on a runner labelled `vvmex-gpu`, running the
-default, physics, CLEO, and multi-rank tiers. The physics tier checks P3,
-RRTMGP and the Noah land model are checked nowhere else, because every digest
-under `tests/references/` was generated on a GPU and `tests/references_cpu/`
-has one case.
+default, physics, CLEO, and multi-rank tiers. The GPU-only physics tier
+adds P3, RRTMGP and Noah land cases to the shared dry-core tests.
 
 It refuses outright if it lands on a runner whose `VVM_CI_BACKEND` is not `gpu`,
 rather than building the wrong tree.
@@ -103,17 +104,25 @@ working tree, since it is a tracked file. Fetching the objects needs no hooks.
 ### `nightly.yml` — the slow tiers
 
 - **GPU** — the whole suite with `VVM_TEST_BP5`, `VVM_TEST_PHYSICS`,
-  `VVM_TEST_CLEO` and `VVM_TEST_MULTIRANK` on. This is the reference backend:
-  every digest under `tests/references/` was generated here, and it is the only place the physics
-  tier can run, since `tests/references_cpu/` has digests for one case. It needs
-  4 physical GPUs for the multirank tier and takes about six minutes.
+  `VVM_TEST_CLEO` and `VVM_TEST_MULTIRANK` on. The multirank tier needs
+  four physical GPUs.
 - **CPU full** — the CPU gate's default, CLEO and multirank tiers, plus BP5.
+  The `gaia-ntu-cpu` runner uses Open MPI shared memory for its single-node
+  tests. Its generated environment disables CUDA acceleration and HPC-X GPU
+  collectives so CPU jobs can run alongside GPU jobs.
 
-Before building, the GPU job waits up to 30 minutes for the selected devices
-(`VVM_TEST_GPUS`, default `0,1,2,3`) to have no active compute processes.
-If simulations still occupy them, it fails with an availability message.
-CTest's GPU resource lock only coordinates tests within that CTest invocation;
-it does not reserve devices against simulations launched outside Actions.
+By default the GPU job waits up to 30 minutes before building for the selected
+devices (`VVM_TEST_GPUS`, default `0,1,2,3`) to become idle.
+
+Set the repository variable `VVMEX_AUTO_SELECT_GPUS=true` to select four idle
+physical GPUs after building, waiting up to two hours. This mode searches all
+visible devices unless restricted. Set `VVM_TEST_GPUS` in the runner
+environment to restrict the search to a list of indices or full GPU UUIDs,
+for example `4,5,6,7`. The list must contain at least four distinct devices
+within `CUDA_VISIBLE_DEVICES` when that variable is set. The job passes the
+selected UUIDs to CTest and its per-rank launcher. If fewer than four devices
+become available, the job fails. CTest's lock cannot reserve devices against
+simulations launched outside Actions.
 
 Measured tier costs on blaze, which is why the split falls where it does. CPU
 figures are at 64 threads per rank:
@@ -164,7 +173,7 @@ them cannot leave pull requests waiting on a runner that is not there.
 
 ```bash
 export VVM_ROOT=/path/to/VVMex
-tools/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
+tools/ci/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
                          --dir /raid/mog/actions-runner-blaze-cpu
 ```
 
@@ -175,7 +184,7 @@ plus a build tree per run — about 300 MB for a CPU build and 9 GB for a GPU on
 **Without root**, add `--user-service`:
 
 ```bash
-tools/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
+tools/ci/setup_ci_runner.sh --preset blaze-cpu --token <registration-token> \
                          --dir /raid/mog/actions-runner-blaze-cpu \
                          --user-service
 ```
@@ -206,7 +215,7 @@ Add a second machine by running the same command there with its own `--preset` �
 ### What lands in `.env`, and why it is generated
 
 A runner started as a service reads no shell profile, so it has none of the
-environment a build needs. `tools/ci_runner_env.py` derives it from the preset:
+environment a build needs. `tools/ci/ci_runner_env.py` derives it from the preset:
 
 | Variable | From |
 |---|---|
@@ -240,8 +249,19 @@ ICU version than the system one — .NET then refuses to start with "Couldn't
 find a valid ICU package" and the service never picks up a job. Invariant
 globalization sidesteps the probe, and the runner needs no locale support.
 
-Re-run `tools/setup_ci_runner.sh --preset <name> --env-only` after moving the
-TPLs or editing `CMakePresets.json`, then restart the service.
+After moving dependencies or changing a preset, regenerate the runner's
+`.env` and `.path` and restart the idle service. For the gaia-ntu CPU runner,
+run these commands from the checkout root.
+
+```bash
+export VVM_ROOT="$PWD"
+runner=/data/Aaron/actions-vvmex-runner-cpu
+tools/ci/setup_ci_runner.sh --preset gaia-ntu-cpu --dir "$runner" --test-threads 64 --env-only
+sudo systemctl restart "$(cat "$runner/.service")"
+```
+
+The CPU and GPU services have separate runner directories. Both use the same
+native ADIOS2 2.13.0 installation and Python reader.
 
 ### Once per repository
 
@@ -378,13 +398,12 @@ pip-compile --generate-hashes --strip-extras --no-emit-index-url --no-emit-trust
 
 GitHub Actions are pinned to commit SHAs. Runner downloads are checksum-verified;
 using `--runner-version` for another release also requires its official
-`--runner-sha256`. Dependabot checks action and Python dependency updates weekly.
+`--runner-sha256`. The hosted checks run `pip-audit` against the pinned Python
+dependencies.
 
-Dependabot groups updates by ecosystem, with security updates grouped separately.
-Its PRs and bot-branch pushes skip automatic CPU/GPU model tests; hosted checks,
-including dependency-advisory checks, still run. Use **Run workflow** on the
-CPU/GPU workflow and select the bot branch when model testing is needed.
-Nightly tests continue validating the main branch.
+Dependabot PRs and bot-branch pushes skip automatic CPU/GPU model tests.
+Use **Run workflow** on the CPU/GPU workflow and select the bot branch when
+model testing is needed.
 
 Basic PR checks run on GitHub-hosted `ubuntu-latest` machines and do not use
 `ci-self-hosted`. GitHub may first require its standard fork-workflow approval;
@@ -426,22 +445,11 @@ all in apt, but they build from source once into a container image on GHCR, and
 after that a hosted job just pulls it. A GCC CPU build of VVMex on GitHub is a
 realistic engineering task.
 
-**What would not.** Every CPU test compares against data generated by the NVHPC
-CPU build:
-
-- the six `tests/baselines_cpu/*.h5` cases use a 1e-6 tolerance, so a GCC build
-  might pass them;
-- `tests/references_cpu/mountain.json` is a **SHA-256 digest**, and a different
-  compiler changes FMA contraction and vectorization, so it would not.
-
-Making it green means generating and maintaining a third reference set
-(`baselines_gcc/`, `references_gcc/`) that gates a compiler you do not ship
-with. Green CI on GCC would not be evidence that the NVHPC build is correct,
-which is the property the bit-for-bit rules exist to protect.
-
-`-DVVM_DETERMINISTIC_FP=ON` may narrow this for the dry dynamical core — it
-already makes CPU and GPU agree bit-for-bit there — but that is untested across
-compilers, and physics runs can never match.
+**Compiler portability.** CI uses the same deterministic dry-core
+references on the NVHPC CPU and GPU runners. A new compiler must also
+disable contraction and pass those references. A successful build alone
+does not establish numerical agreement. Investigate any mismatch before
+changing a shared reference.
 
 **The other two limits.**
 

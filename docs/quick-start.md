@@ -16,62 +16,54 @@ The sections below provide the commands for each step.
 
 ## Requirements
 
-### Compilers and runtime
-
-| Component | Minimum | Notes |
-| --- | --- | --- |
-| C++ compiler | GCC 11+ | C++17 support |
-| CUDA | 11.4+ | Required only for GPU builds |
-| MPI | Open MPI 4.x+ | Keep `mpicc`, `mpic++`, and `mpifort` in one toolchain |
-
-NVHPC is required by the current build because the Noah land component and
-`libnvcpumath` are linked even in a CPU-only configuration. The installation
-guides document validated NVHPC setups.
-
-### Libraries
-
-| Library | Tested baseline | Role |
-| --- | --- | --- |
-| CMake | 3.20+ | Configure and build |
-| Kokkos | 4.7+ | CPU/GPU parallel execution |
-| HDF5 | 1.14.5+ | HDF5 output and the NetCDF stack |
-| NetCDF-C / Fortran | 4.4+ | Initial data and physics coefficient files |
-| PnetCDF | 1.14+ | Parallel NetCDF input |
-| ADIOS2 | 2.11+ | HDF5, SST, and BP5 output |
-
-The root build also expects NVIDIA CPU Math Library under `NVHPC_DIR`. GPU
-builds enable NCCL by default; disable it only when using the matching
-CPU-oriented communication configuration.
+Use the [reference GPU stack](environment/index.md#reference-gpu-stack) for
+the H100 build. NVHPC supplies the compilers for both backends, including
+Noah Fortran. GCC supplies the C++ standard library. GPU builds also compile
+the C++20 CLEO interface and need static CUDA Kokkos with relocatable device
+code. See the [GPU](environment/gpu.md) and [CPU](environment/cpu.md) recipes
+for the respective MPI and I/O libraries.
 
 ## Build
 
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/Aaron-Hsieh-0129/VVMex.git
+git clone --recursive https://github.com/Aaron-Hsieh-0129/VVMex.git
 cd VVMex
 ```
 
 ### 2. Environment setup
 
-Define `VVM_ROOT` for convenient build and run commands:
+On the reference GPU host, run these commands from the repository root in
+each new shell. The installed script sets `VVM_ROOT` to the original checkout,
+so set it again **after** sourcing the script.
 
 ```bash
-export VVM_ROOT=/absolute/path/to/your/VVMex
-cd $VVM_ROOT
+source /data/Aaron/libs_VVMex/env_setup.sh
+export VVM_ROOT="$PWD"
+unset CPATH C_INCLUDE_PATH CPLUS_INCLUDE_PATH
+export NVCC_WRAPPER_DEFAULT_COMPILER="$OPAL_PREFIX/bin/mpic++"
+cmake --list-presets
 ```
 
-`submit.py` also auto-detects the project root when launched from the repository.
+On a different host, load your [GPU](environment/gpu.md#environment-setup-script)
+or [CPU](environment/cpu.md) environment, then set `VVM_ROOT` to the absolute
+path of your checkout. The launcher detects the repository from `submit.py`.
 
 ### 3. Configure CMake presets
 
-Edit `CMakePresets.json` (or pass cache variables on the command line). A preset
+Use `gaia-ntu` directly on the reference host. For a new machine, copy a matching
+entry in `CMakePresets.json` and change its name and paths. A preset
 names where things are installed, one variable per dependency, and CMake derives
 the rest:
 
 | Variable | Value |
 |---|---|
-| `NVHPC_DIR` | your NVHPC install |
+| `NVHPC_DIR` | version directory containing `compilers/`, `cuda/` and `comm_libs/` |
+| `VVM_GCC_TOOLCHAIN` | GCC prefix used to build the libraries |
+| `VVM_MPI_ROOT` | explicit MPI prefix when the SDK contains multiple stacks |
+| `NCCL_INCLUDE_DIR`, `NCCL_LIBRARY` | directory containing `nccl.h` and full path to `libnccl.so` for the selected toolkit |
+| `Python3_EXECUTABLE` | Python interpreter for CTest |
 | `HDF5_DIR` | HDF5 install prefix |
 | `NETCDF_C_DIR` | NetCDF-C install prefix |
 | `NETCDF_Fortran_DIR` | NetCDF-Fortran install prefix |
@@ -79,8 +71,8 @@ the rest:
 | `Kokkos_DIR` | Kokkos install prefix |
 | `ADIOS2_DIR` | ADIOS2 install prefix |
 
-Each takes a plain install prefix, so several dependencies sharing one prefix just
-repeat it. `Kokkos_DIR` and `ADIOS2_DIR` also accept the `lib/cmake/<pkg>` directory
+The six library entries from `HDF5_DIR` through `ADIOS2_DIR` can share one
+install prefix. `Kokkos_DIR` and `ADIOS2_DIR` also accept the `lib/cmake/<pkg>` directory
 that `find_package()` normally wants, if you prefer to be specific.
 
 The MPI wrappers are found under `NVHPC_DIR`, at `comm_libs/*/hpcx/hpcx-*/ompi/bin`;
@@ -91,14 +83,16 @@ optional and adds `--gcc-toolchain=` to all three languages. Setting
 ### 4. Configure and compile
 
 ```bash
-# GPU presets (blaze, nano4, nano5, spark, twnia2, twnia3) build into build/
-cmake --preset <your_preset_name> -DBUILD_TESTS=ON
-cmake --build build -j$(nproc)
-
-# CPU-only presets (blaze-cpu, f1-cpu) build into build_cpu/
-cmake --preset <your_cpu_preset_name> -DBUILD_TESTS=ON
-cmake --build build_cpu -j$(nproc)
+cmake --preset gaia-ntu -DBUILD_TESTS=ON
+cmake --build --preset gaia-ntu
+./build/vvm --help
 ```
+
+The `gaia-ntu` build preset uses up to 200 parallel jobs. For a
+[CPU-only build on gaia-ntu](environment/cpu.md#cpu-builds-on-gaia-ntu), use
+`cmake --preset gaia-ntu-cpu -DBUILD_TESTS=ON` and
+`cmake --build --preset gaia-ntu-cpu`. For configure-only presets, use
+`cmake --build` with the preset's `binaryDir`.
 
 The main binary is **`vvm`** in the preset's `binaryDir` (`RUNTIME_OUTPUT_DIRECTORY` is the build root), so `build/vvm` for GPU presets and `build_cpu/vvm` for CPU-only ones. `submit.py` reads the same preset and picks the matching binary, so a CPU build is never handed a GPU mapping.
 
@@ -145,7 +139,7 @@ If you do not know which inputs to provide, run `./submit.py` with no arguments.
 
 ### Run on GPU
 
-GPU presets: `blaze`, `nano4`, `nano5`, `spark`, `twnia2`, `twnia3`. One MPI compute rank per GPU is the normal mapping. `--gpus` is GPUs **per node** and covers compute ranks only — I/O ranks are host-only. Omit it and the wrapper infers `ceil(compute / nodes)`.
+Use `gaia-ntu` on the reference host. One MPI compute rank per GPU is the normal mapping. `--gpus` is GPUs **per node** and covers compute ranks only — I/O ranks are host-only. Omit it and the wrapper infers `ceil(compute / nodes)`.
 
 | `output.engine` | I/O ranks | Extra flags | Behaviour |
 | --- | --- | --- | --- |
@@ -154,13 +148,13 @@ GPU presets: `blaze`, `nano4`, `nano5`, `spark`, `twnia2`, `twnia3`. One MPI com
 | `BP5` | none (`--io` rejected) | *(none)* | Compute ranks write one multi-step `.bp` dataset directly. Fields are host-staged from device memory. Restartable from any step. |
 
 ```bash
-# HDF5 -- local test run without SLURM, 4 ranks on 4 GPUs
-./submit.py --local --preset blaze \
+# HDF5 -- first local run on one GPU
+./submit.py --local --preset gaia-ntu \
   -c ./rundata/input_configs/default_cases/advection_u.json \
-  --compute 4
+  --compute 1
 
 # HDF5 -- local run pinned to specific physical GPU IDs
-VVM_GPU_LIST=0,1,2,3,4,5,6,7 ./submit.py --local --preset blaze \
+VVM_GPU_LIST=0,1,2,3,4,5,6,7 ./submit.py --local --preset gaia-ntu \
   -c ./rundata/input_configs/default_cases/taiwanvvm_2048.json \
   --compute 8 --nodes 1
 
@@ -175,7 +169,7 @@ VVM_GPU_LIST=0,1,2,3,4,5,6,7 ./submit.py --local --preset blaze \
   --compute 16 --io 4 --nodes 4 --gpus 4 --io-cpus 1 -t 24:00:00
 
 # BP5 -- SLURM, 8 compute ranks on 1 node, no I/O ranks
-./submit.py --preset blaze -c <case>.json \
+./submit.py --preset gaia-ntu -c <case>.json \
   --compute 8 --nodes 1 --gpus 8 -t 04:00:00
 ```
 
@@ -183,7 +177,7 @@ VVM_GPU_LIST=0,1,2,3,4,5,6,7 ./submit.py --local --preset blaze \
 
 ### Run on CPU
 
-CPU-only presets: `blaze-cpu`, `f1-cpu`. Kokkos runs on OpenMP, standard MPI replaces NCCL, and no device is touched at run time. `--gpus` is ignored with an `[Info]` message and no GPUs are requested from SLURM, so the job does not queue for resources it will never use. Instead, size the run with ranks x threads: `--cpus` is cores per rank and `--omp-threads` sets the OpenMP team when you want it smaller than the core count.
+CPU-only presets include `blaze-cpu`, `f1-cpu` and `gaia-ntu-cpu`. Kokkos runs on OpenMP, standard MPI replaces NCCL, and no device is touched at run time. `--gpus` is ignored with an `[Info]` message and no GPUs are requested from SLURM, so the job does not queue for resources it will never use. Instead, size the run with ranks x threads: `--cpus` is cores per rank and `--omp-threads` sets the OpenMP team when you want it smaller than the core count.
 
 | `output.engine` | I/O ranks | Extra flags | Behaviour |
 | --- | --- | --- | --- |

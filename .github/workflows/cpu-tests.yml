@@ -116,7 +116,7 @@ jobs:
 
       - name: Configure
         run: >-
-          cmake --preset "$PRESET" -DBUILD_TESTS=ON
+          cmake --preset "$PRESET" -DBUILD_TESTS=ON -DVVM_DETERMINISTIC_FP=ON
           -DVVM_TEST_CPU_THREADS="$TEST_THREADS"
           -DVVM_TEST_CLEO=ON -DVVM_TEST_MULTIRANK=ON
 

@@ -4,6 +4,7 @@
 #include "core/geometry/HorizontalLocation.hpp"
 #include "core/haloexchange/HaloExchanger.hpp"
 #include "physics/turbulence/TurbulenceProcess.hpp"
+#include "physics/turbulence/UnitHorizontalDiffusionRate.hpp"
 #include "utils/ConfigurationManager.hpp"
 #include "../../externals/json/json.hpp"
 
@@ -797,6 +798,128 @@ test_canonical_vertical_shear(TurbulenceProcess& turbulence, State& state, const
     check(passed, "canonical wind vertical shear");
 }
 
+void
+test_alternating_shear(TurbulenceProcess& turbulence, State& state, const Grid& grid) {
+    const int h = grid.get_halo_cells();
+    const int k = grid.get_local_total_points_z() - h - 2;
+    const auto v = state.get_field<3>("v_con").get_mutable_device_data();
+    for (const char* field : {"u_con", "w"}) {
+        fill_3d(state, field, real(0));
+    }
+    fill_3d(state, "th", real(300));
+    Kokkos::parallel_for("AlternatingZonalShear",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0},
+            {grid.get_local_total_points_z(), grid.get_local_total_points_y(),
+                grid.get_local_total_points_x()}),
+        KOKKOS_LAMBDA(int l, int j, int i) {
+            const Real amplitude = j < h + NY / 2 ? real(6) : real(12);
+            v(l, j, i) = (i % 2 ? amplitude : -amplitude) / EARTH_RADIUS;
+        });
+    turbulence.compute_coefficients(state, real(1));
+    const auto km = state.get_field<3>("RKM").get_host_data();
+    const auto kh = state.get_field<3>("RKH").get_host_data();
+    const auto rz = state.get_field<3>("R_zeta").get_host_data();
+    const int i = h + 2;
+    const int j = h + NY / 2;
+    const int north = h + NY - 1;
+    for (const auto& field : {km, kh}) {
+        check(field(k, h, i) != field(k, north, i), "wall diffusivities must differ in this test");
+        for (int d = 0; d < h; ++d) {
+            check(field(k, h - 1 - d, i) == field(k, h + d, i) &&
+                      field(k, north + 1 + d, i) == field(k, north - d, i),
+                "bounded turbulence coefficients must reflect at each latitude wall");
+        }
+    }
+    check(rz(k, j, i) * rz(k, j, i - 1) < real(0) &&
+              km(k, j, i) > real(10) && kh(k, j, i) > km(k, j, i),
+        "opposite corner shears must not cancel before squaring");
+}
+
+void
+test_directional_diffusion() {
+    using namespace VVM::Dynamics::Operators;
+    using VVM::Core::Geometry::GeometryField2D;
+    using VVM::Core::Geometry::HorizontalGeometryDeviceView;
+    // Synthetic face coefficients for s = q1 + 2*q2. Give every row and
+    // stagger a distinct mixed weight to catch transposes and wrong faces.
+    const auto face = [](Real g12, Real g21) {
+        HorizontalGeometryDeviceView g;
+        const auto c = GeometryField2D::constant_value;
+        g.sqrt_g = c(2);
+        g.inv_sqrt_g = c(real(0.5));
+        g.dq1 = g.dq2 = g.rdq1 = g.rdq2 = 1;
+        g.sqrt_g_g_contra = {c(4), c(2 * g12), c(2 * g21), c(6)};
+        return g;
+    };
+    const HorizontalFluxDivergenceDeviceView faces{face(0.125, -1), face(0.25, -0.875),
+        face(0.375, -0.75), face(0.5, -0.625)};
+    Kokkos::View<HorizontalFluxDivergenceDeviceView> d("directional_faces");
+    Kokkos::deep_copy(d, faces);
+    Kokkos::View<Real*> result("directional_gradients", 16);
+    Kokkos::parallel_for("DirectionalDiffusion", 1, KOKKOS_LAMBDA(int) {
+        const HorizontalScalarGradientDeviceView uv{d().u, d().v};
+        const HorizontalScalarGradientAtUVDeviceView tz{d().t, d().z};
+        const ScalarStencilAtT s{0, -1, 1, -2, 2, -3, -1, 1, 3};
+        const auto t = uv.calculate_uv_around_t(1, 1, s);
+        const auto z = uv.calculate_vu_around_z(1, 1, {0, -1, 1, -2, 2, -3, -1, 1, 3});
+        const auto u = tz.calculate_tz_around_u(1, 1, s);
+        const auto v = tz.calculate_zt_around_v(1, 1, s);
+        const Real values[] = {t.q1_at_u_j_i, t.q1_at_u_j_im1, t.q2_at_v_j_i, t.q2_at_v_jm1_i,
+            z.q1_at_v_j_ip1, z.q1_at_v_j_i, z.q2_at_u_jp1_i, z.q2_at_u_j_i,
+            u.q1_at_t_j_ip1, u.q1_at_t_j_i, u.q2_at_z_j_i, u.q2_at_z_jm1_i,
+            v.q1_at_z_j_i, v.q1_at_z_j_im1, v.q2_at_t_jp1_i, v.q2_at_t_j_i};
+        for (int n = 0; n < 16; ++n) {
+            result(n) = values[n];
+        }
+    });
+    const auto host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), result);
+    const Real expected[] = {2.5, 5.25, 2.75, 5.125, 2.25, 5.375, 3, 5};
+    for (int n = 0; n < 16; ++n) {
+        check(host(n) == expected[n / 2], "wrong mixed gradient at face " + std::to_string(n));
+    }
+    Real rate;
+    Kokkos::parallel_reduce("DirectionalDiffusionRate", Kokkos::RangePolicy<>(0, 1),
+        VVM::Physics::detail::UnitHorizontalDiffusionRate{d, 1, 1}, Kokkos::Max<Real>(rate));
+    check(rate == real(11.5), "V bound must include |g^12(Z)| + |g^21(T)|");
+}
+
+void
+test_affine_strain(TurbulenceProcess& turbulence, State& state, const Grid& grid) {
+    // The basis has unit determinant. Prescribe (u,v) = (2x + 3y + z, x - 2y + 2z) / 256
+    // in physical coordinates and sample its contravariant components at U and V.
+    const auto u = state.get_field<3>("u_con").get_mutable_device_data();
+    const auto v = state.get_field<3>("v_con").get_mutable_device_data();
+    Kokkos::parallel_for("AffineStrain",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0},
+            {grid.get_local_total_points_z(), grid.get_local_total_points_y(),
+                grid.get_local_total_points_x()}),
+        KOKKOS_LAMBDA(int k, int j, int i) {
+            const auto component = [=](Real a, Real b, Real q1, Real q2) {
+                const Real x = q1 + real(0.5) * q2;
+                const Real y = real(0.25) * q1 + real(1.125) * q2;
+                return (a * (2 * x + 3 * y + k) + b * (x - 2 * y + 2 * k)) * (DZ / 256);
+            };
+            u(k, j, i) = component(real(1.125), real(-0.5), i + real(0.5), j);
+            v(k, j, i) = component(real(-0.25), real(1), i, j + real(0.5));
+        });
+    turbulence.compute_coefficients(state, real(1));
+    const int k = HALO + 3, j = HALO + 3, i = HALO + 3;
+    const Real km = state.get_field<3>("RKM").get_host_data()(k, j, i);
+    const Real kh = state.get_field<3>("RKH").get_host_data()(k, j, i);
+    const Real shear = state.get_field<3>("R_zeta").get_host_data()(k, j, i);
+    const Real xz = state.get_field<3>("R_eta").get_host_data()(k, j, i);
+    const Real yz = state.get_field<3>("R_xi").get_host_data()(k, j, i);
+    const Real l2 = std::pow(real(0.23) * DZ, 2);
+    const Real wall2 = std::pow(real(0.4) * (real(3.5) * DZ + real(2.e-4)), 2);
+    const Real expected = std::sqrt(real(37)) / 256 * l2 * wall2 / (l2 + wall2);
+    const Real tol = real(100) * std::numeric_limits<Real>::epsilon();
+    check(std::abs(xz - real(1) / 256) < tol && std::abs(yz - real(2) / 256) < tol,
+        "vertical shear must distinguish the two off-diagonal basis entries");
+    check(std::abs(shear - real(4) / 256) < tol && std::abs(km / expected - 1) < tol &&
+              std::abs(kh / expected - real(1.4)) < tol,
+        "affine strain projection disagrees with physical shear and diffusivity");
+}
+
 // ============================================================================
 // Build a minimal RLL model configuration
 // ============================================================================
@@ -860,7 +983,12 @@ make_configuration() {
     "P0": 100000
   },
 
-  "physics": {},
+  "physics": {
+    "turbulence": {
+      "minimum_diffusivity_m2_s": 10.0,
+      "coefficient_cap": { "enable": false }
+    }
+  },
 
   "output": {
     "engine": "HDF5"
@@ -972,6 +1100,16 @@ main(int argc, char** argv) {
         // Tests
         // ------------------------------------------------------------
 
+        // At rest both closure coefficients should reach the configured floor.
+        fill_3d(state, "u_con", real(0));
+        fill_3d(state, "v_con", real(0));
+        turbulence.compute_coefficients(state, real(2));
+        const int mid = HALO + 1;
+        for (const auto* field : {"RKM", "RKH"}) {
+            const auto values = state.get_field<3>(field).get_host_data();
+            report(field, values(mid, mid, mid) == real(10));
+        }
+
         test_constant_fields(turbulence, state, grid);
 
         test_latitude_manufactured_solution(turbulence, state, grid);
@@ -980,6 +1118,35 @@ main(int argc, char** argv) {
 
         test_solid_body_rotation(turbulence, state, grid);
         test_canonical_vertical_shear(turbulence, state, grid);
+        test_alternating_shear(turbulence, state, grid);
+
+        test_directional_diffusion();
+        auto affine = make_configuration();
+        affine["physics"]["turbulence"]["coefficient_cap"]["enable"] = true;
+        affine["grid"]["horizontal"]["geometry"] = {{"kind", "affine"}, {"dq1", DZ},
+            {"dq2", DZ}, {"basis", {1.0, 0.5, 0.25, 1.125}}};
+        const auto affine_path = directory / "affine_turbulence.json";
+        std::ofstream(affine_path) << affine.dump();
+        ConfigurationManager affine_config(affine_path.string());
+        Grid skew(affine_config, MPI_COMM_WORLD);
+        Parameters skew_params(affine_config, skew);
+#if defined(ENABLE_NCCL)
+        State skew_state(affine_config, skew_params, skew, nccl_comm, stream);
+        VVM::Core::HaloExchanger skew_halo(affine_config, skew, nccl_comm, stream);
+#else
+        State skew_state(affine_config, skew_params, skew);
+        VVM::Core::HaloExchanger skew_halo(skew);
+#endif
+        initialize_base_state(skew_state, skew_params, skew);
+        TurbulenceProcess skew_turbulence(affine_config, skew, skew_params, skew_halo, skew_state);
+        skew_turbulence.initialize(skew_state);
+        test_affine_strain(skew_turbulence, skew_state, skew);
+        // Inverse metric entries are 1.515625, -0.78125 and 1.0625. Include both
+        // transverse gradients and the two vertical neighbors.
+        const Real bound = 2 * (real(1.515625) + real(0.78125) + real(1.0625) + 1) / (DZ * DZ);
+        check(std::abs(skew_turbulence.diffusivity_cap(real(1)) * bound - real(0.8)) <
+                  32 * std::numeric_limits<Real>::epsilon(),
+            "affine diffusivity bound omitted mixed derivatives");
 
         // ------------------------------------------------------------
         // Summary

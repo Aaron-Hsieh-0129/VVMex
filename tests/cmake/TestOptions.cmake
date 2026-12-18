@@ -25,7 +25,12 @@ else()
     set(VVM_BASELINE_DIR  ${TEST_DIR}/baselines_cpu)
     set(VVM_REFERENCE_DIR ${TEST_DIR}/references_cpu)
 endif()
-message(STATUS "Test reference data: ${VVM_BASELINE_DIR}, ${VVM_REFERENCE_DIR}")
+if(VVM_DETERMINISTIC_FP)
+    set(VVM_REFERENCE_DIR ${TEST_DIR}/references_deterministic)
+    message(STATUS "Deterministic test references: ${VVM_REFERENCE_DIR}")
+else()
+    message(STATUS "Test reference data: ${VVM_BASELINE_DIR}, ${VVM_REFERENCE_DIR}")
+endif()
 
 # Avoid OpenMPI's implicit core binding in tests, including GPU builds: CPU
 # masks imposed by schedulers/containers may exclude a selected core. Tests

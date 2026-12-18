@@ -109,8 +109,9 @@ public:
         }
         const int ny = fields[0]->get_device_data().extent(0);
         const int nx = fields[0]->get_device_data().extent(1);
-        const int nx_phys = grid_ref_.get_local_physical_points_x();
-        const int ny_phys = grid_ref_.get_local_physical_points_y();
+        // Multigrid tiles retain the halo width as the interior shrinks.
+        const int nx_phys = nx - 2 * offset;
+        const int ny_phys = ny - 2 * offset;
         const size_t stride_x = static_cast<size_t>(ny) * h;
         const size_t stride_y = static_cast<size_t>(nx) * h;
         const size_t count_x = fields.size() * stride_x;

@@ -4,7 +4,7 @@ Idealized cases exercise the **vector vorticity** dynamical core and selected ph
 
 ## Built-in `idealized_test` modes
 
-In a runtime JSON file, the key `simulation.idealized_test` selects a mode. Runnable examples are provided under `rundata/input_configs/default_cases/`:
+In a runtime JSON file, the key `simulation.idealized_test` selects a mode. Start with `rundata/input_configs/default_cases/` for Cartesian benchmarks or `tests/configs/` for the RLL examples.
 
 | Value | Typical use |
 | ----- | ------------- |
@@ -12,8 +12,11 @@ In a runtime JSON file, the key `simulation.idealized_test` selects a mode. Runn
 | `advection_u`, `advection_v`, `advection_w` | Advection-focused benchmarks |
 | `stretching`, `twisting` | Vorticity stretching/twisting tests |
 | `2dbubble` | Warm-bubble style experiment |
+| `gaussian_mountain` | Cartesian analytic terrain with a text profile |
+| `barotropic_jet`, `rll_mountain` | [Regular latitude–longitude cases](../user-guides/configuration.md#regular-latitude-longitude-cases) |
 
-For the first five modes in the table, the driver **disables the vertical wind solver** (`wind_solver_` false in `Model`) so the case matches the intended dynamics-only benchmark. `2dbubble` runs with the wind solver enabled.
+The driver disables the wind solver for the three advection benchmarks,
+`stretching` and `twisting`. The bubble and mountain cases use wind diagnosis.
 
 Configure `simulation.idealized_test` in your JSON file to match the case you want, or start from one of the default-case JSON files.
 

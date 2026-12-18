@@ -4,13 +4,14 @@
 Full baseline files do not scale past the 32^2 cases (rcemip output alone is
 ~1 GB), so the reference is a small JSON of SHA-256 digests over each variable's
 values plus a few statistics for diagnostics. Native digests hash the raw bytes
-and fail on any bit-level change. A float32 digest first narrows every value to
-a canonical little-endian float32; this keeps a whole-field spatial check while
+and fail on any bit-level change. Canonical digests normalize byte order and
+signed zeros. The float32 option also narrows each value before hashing,
+which keeps a whole-field spatial check while
 ignoring low FP64 mantissa bits that can vary across GPU architectures. Float32
 hashes can still differ at rounding midpoints or near zero. Explicit validated
 hash variants can cover known GPU/compiler differences for those variables.
 
-    --update --digest-dtype {native,float32}
+    --update --digest-dtype {native,float32,float64}
         (re)write the reference from this output
 """
 import argparse, hashlib, json, os, sys
@@ -19,18 +20,19 @@ import h5py
 import numpy as np
 
 
-VALID_DIGEST_DTYPES = ('native', 'float32')
+VALID_DIGEST_DTYPES = ('native', 'float32', 'float64')
 
 
 def digest_values(arr, digest_dtype):
     if digest_dtype == 'native':
         return arr
-    if digest_dtype == 'float32':
+    if digest_dtype in ('float32', 'float64'):
         # The byte order makes the digest portable beyond the machines used by
         # CTest. Normalize signed zero because it has no numerical distinction.
-        narrowed = np.array(arr, dtype='<f4', order='C', copy=True)
-        narrowed[narrowed == 0] = 0
-        return narrowed
+        dtype = '<f4' if digest_dtype == 'float32' else '<f8'
+        canonical = np.array(arr, dtype=dtype, order='C', copy=True)
+        canonical[canonical == 0] = 0
+        return canonical
     raise ValueError(f"unsupported digest dtype: {digest_dtype}")
 
 
@@ -145,7 +147,7 @@ def main():
 
     note = f", {len(extra)} new variable(s) not in reference" if extra else ""
     precision = ('bit-for-bit' if digest_dtype == 'native'
-                 else 'at canonical float32 digest precision')
+                 else f'at canonical {digest_dtype} digest precision')
     print(f"PASS: {len(ref)} variables {precision}{note}")
     return 0
 

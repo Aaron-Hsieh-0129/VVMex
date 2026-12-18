@@ -239,6 +239,7 @@ config = {
         # Inspect only the state after both physics packages have executed.
         "output_initial_step": False,
 
+        "restart_capable": True,
         "fields_to_output": [
             "lon",
             "lat",
@@ -259,10 +260,10 @@ config = {
             "RKH",
 
             # Surface diagnostics
+            # Explicit VEN2D must be stored once, and restart fields inferred.
             "VEN2D",
             "sfc_flux_u",
             "sfc_flux_v",
-            "sfc_flux_th",
             "sfc_flux_qv",
         ],
 

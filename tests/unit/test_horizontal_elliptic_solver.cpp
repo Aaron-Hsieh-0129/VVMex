@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdio>
 #include <exception>
+#include <limits>
 #include <stdexcept>
 #include <cstring>
 #include <string>
@@ -593,8 +594,163 @@ test_cuda_graph_replay(const Grid& grid, HaloExchanger& halo_exchanger) {
 #endif
 
 void
+test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver, bool multigrid) {
+    using VVM::Real;
+    using VVM::real;
+    using namespace VVM::Dynamics::Operators;
+    const int h = grid.get_halo_cells();
+    const int ny = grid.get_local_total_points_y(), nx = grid.get_local_total_points_x();
+    const int gx = grid.get_global_points_x(), gy = grid.get_global_points_y();
+    const int si = grid.get_local_physical_start_x(), sj = grid.get_local_physical_start_y();
+    const bool walls =
+        grid.geometry().kind() == GeometryKind::RegularLatLon &&
+        grid.horizontal_specification().topology.q2 == HorizontalEdgeTopology::Bounded;
+    Field<2> psi("pcg_psi", {ny, nx}), chi("pcg_chi", {ny, nx});
+    Field<2> exact_z("exact_z", {ny, nx}), exact_t("exact_t", {ny, nx});
+    Field<2> rhs_z("rhs_z", {ny, nx}), rhs_t("rhs_t", {ny, nx});
+    const auto z = exact_z.get_mutable_device_data(), t = exact_t.get_mutable_device_data();
+    const auto f = rhs_z.get_mutable_device_data(), g = rhs_t.get_mutable_device_data();
+    const auto interior = Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h});
+    const Real pi = real(std::acos(-1.0));
+    HorizontalEllipticSolver::Options options;
+    check(options.method == HorizontalEllipticSolver::Method::Jacobi && !options.multigrid &&
+              !options.cuda_graph_multigrid,
+        "Expected Jacobi without multigrid or graph capture by default");
+    options.method = HorizontalEllipticSolver::Method::PCG;
+    // A Jacobi-only shift must never enter the PCG operator or preconditioner.
+    options.diagonal_shift = std::numeric_limits<Real>::quiet_NaN();
+    options.multigrid = multigrid;
+    options.iterations = multigrid ? 200 : 400;
+    options.psi_q2_minus = real(-1);
+    options.psi_q2_plus = real(2);
+    options.relative_tolerance = sizeof(Real) == sizeof(double) ? 1e-10 : 2e-5;
+
+    // Include low frequencies and a checkerboard, which undamped Jacobi
+    // cannot eliminate on the even periodic grid.
+    Kokkos::parallel_for("PCGExactPotentials", interior, KOKKOS_LAMBDA(int j, int i) {
+        const int x = si + i - h, y = sj + j - h;
+        const Real lon = real(2) * pi * x / gx;
+        const Real eta = real(y + 1) / gy;
+        z(j, i) = walls
+                      ? real(3) * eta - real(1) + Kokkos::sin(real(3) * lon) * Kokkos::sin(pi * eta)
+                      : Kokkos::sin(lon) + ((x + y) % 2 ? real(0.2) : real(-0.2));
+        t(j, i) = Kokkos::cos(lon) * (real(1) + Kokkos::sin(real(2) * pi * eta)) +
+                  real(0.4) * Kokkos::cos(real(2) * pi * (y + real(0.5)) / gy);
+    });
+    refresh_halos(grid, halo, exact_z);
+    refresh_halos(grid, halo, exact_t);
+    if (walls) {
+        HorizontalBoundaryStencils(grid).fill_positive_face_q2_dirichlet_halos(exact_z,
+            options.psi_q2_minus,
+            options.psi_q2_plus);
+    }
+
+    // Generate the forcing independently with the production wind reconstruction.
+    auto op = make_generalized_horizontal_elliptic_device_view(grid.geometry());
+    if (walls && sj == 0) {
+        op.q2_minus_wall = h - 1;
+    }
+    if (walls && sj + ny - 2 * h == gy) {
+        op.q2_plus_wall = ny - h - 1;
+    }
+    const Real offset =
+        grid.geometry().kind() == GeometryKind::RegularLatLon ? real(1e-13) : real(1e-7);
+    Kokkos::parallel_for("PCGManufacturedRHS", interior, KOKKOS_LAMBDA(int j, int i) {
+        f(j, i) = op.calculate_jacobian_weighted_at_z(z, j, i) / op.jacobian_z(j, i);
+        g(j, i) = op.calculate_jacobian_weighted_at_t(t, j, i) / op.jacobian_t(j, i) + offset;
+    });
+    Kokkos::deep_copy(chi.get_mutable_device_data(), real(17));
+    if (walls) {
+        solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
+    }
+    else {
+        solver.solve_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
+    }
+
+    double area = 0, integral = 0;
+    Kokkos::parallel_reduce("PCGExactGauge",
+        interior,
+        KOKKOS_LAMBDA(int j, int i, double& a, double& b) {
+            a += op.jacobian_t(j, i);
+            b += double(op.jacobian_t(j, i)) * t(j, i);
+        },
+        area,
+        integral);
+    double sums[] = {area, integral};
+    MPI_Allreduce(MPI_IN_PLACE, sums, 2, MPI_DOUBLE, MPI_SUM, grid.get_comm());
+    const double mean = sums[1] / sums[0];
+    const auto actual_z = psi.get_host_data(), actual_t = chi.get_host_data();
+    const auto expected_z = exact_z.get_host_data(), expected_t = exact_t.get_host_data();
+    const double tolerance = sizeof(Real) == sizeof(double) ? 2e-8 : 6e-4;
+    for (int j = h - 1; j <= ny - h; ++j) {
+        for (int i = h - 1; i <= nx - h; ++i) {
+            check(std::abs(actual_z(j, i) - expected_z(j, i)) < tolerance,
+                "PCG failed to recover psi or its boundary values");
+            check(std::abs(actual_t(j, i) - expected_t(j, i) + mean) < tolerance,
+                "PCG failed to recover zero-mean chi or its halos");
+        }
+    }
+
+    if (multigrid) {
+        // Reuse the hierarchy with the same streamfunction and a different
+        // Neumann source. Its constant part must not enter a coarse solve.
+        Kokkos::parallel_for("PCGChangeNeumannRHS", interior, KOKKOS_LAMBDA(int j, int i) {
+            g(j, i) = real(3) * offset - g(j, i);
+        });
+        options.diagonal_shift = real(119523.33164131649);
+        options.cuda_graph_multigrid = true;
+        solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
+        const auto repeated_z = psi.get_host_data(), repeated_t = chi.get_host_data();
+        for (int j = h; j < ny - h; ++j) {
+            for (int i = h; i < nx - h; ++i) {
+                check(std::abs(repeated_z(j, i) - expected_z(j, i)) < tolerance,
+                    "PCG streamfunction depended on the Jacobi shift");
+                check(std::abs(repeated_t(j, i) + expected_t(j, i) - mean) < tolerance,
+                    "Multigrid failed to recover a changed Neumann source");
+            }
+        }
+    }
+
+    // Multigrid is specific to the paired free-slip problem.
+    options.multigrid = false;
+    // The converged warm start must also satisfy the independent scalar solve.
+    options.iterations = 1;
+    solver.solve_at_t(rhs_t, chi, options);
+
+    // A constant source projects to zero even on nonuniform cells.
+    Kokkos::deep_copy(f, real(0.3));
+    solver.solve_at_z(rhs_z, psi, options);
+    check(psi.get_host_data()(h, h) == real(0), "PCG constant source should give zero potential");
+
+    chi.set_to_zero();
+    bool rejected = false;
+    try {
+        solver.solve_at_t(rhs_t, chi, options);
+    }
+    catch (const std::runtime_error& e) {
+        rejected = std::string(e.what()).find("relative residual") != std::string::npos;
+    }
+    check(rejected, "PCG must report nonconvergence when the iteration limit is too small");
+
+    Kokkos::deep_copy(g, std::numeric_limits<Real>::quiet_NaN());
+    rejected = false;
+    try {
+        solver.solve_at_t(rhs_t, chi, options);
+    }
+    catch (const std::runtime_error&) {
+        rejected = true;
+    }
+    check(rejected, "PCG must reject nonfinite forcing");
+}
+
+void
 run_tests(Grid& grid, HaloExchanger& halo_exchanger) {
     HorizontalEllipticSolver solver(grid, halo_exchanger);
+    if (grid.geometry().kind() == GeometryKind::RegularLatLon &&
+        grid.horizontal_specification().topology.q2 == HorizontalEdgeTopology::Bounded) {
+        test_pcg(grid, halo_exchanger, solver, true);
+    }
+    test_pcg(grid, halo_exchanger, solver, false);
     test_extrapolated_guess(grid, solver);
     test_staggered_operator_diagonals(grid);
     test_one_iteration(grid, halo_exchanger, solver);

@@ -104,6 +104,9 @@ jobs:
       - name: Test suite switches and runtime policy
         run: python3 tests/scripts/test_cmake_registration.py
 
+      - name: Nightly GPU selection
+        run: python3 tests/scripts/test_nightly_gpus.py
+
       - name: CI approval policy
         run: python3 tests/scripts/test_ci_approval.py
 
@@ -116,11 +119,14 @@ jobs:
       - name: Workflow security configuration
         run: python3 tests/scripts/test_ci_security_configuration.py
 
+      # These environments can pin different versions of the same package.
+      # pip-audit treats multiple -r arguments as one environment.
       - name: Dependency security advisories
-        run: >-
-          pip-audit --disable-pip --require-hashes
-          -r tools/ci/requirements-checks.txt
-          -r tools/ci/requirements.txt -r requirements-docs.txt
+        run: |
+          for lockfile in tools/ci/requirements-checks.txt tools/ci/requirements.txt requirements-docs.txt; do
+            echo "Auditing $lockfile"
+            pip-audit --disable-pip --require-hashes -r "$lockfile"
+          done
 
       # .gitmodules and the index have to agree: a submodule declared in one but
       # not the other gives "No url found for submodule path" on a fresh clone,

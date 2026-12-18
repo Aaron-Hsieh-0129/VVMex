@@ -1,8 +1,10 @@
 #ifndef VVM_CORE_REGULAR_LAT_LON_MODEL_CONFIGURATION_HPP
 #define VVM_CORE_REGULAR_LAT_LON_MODEL_CONFIGURATION_HPP
 
+#include "core/configuration/SpongeProfile.hpp"
 #include "core/grid/GridSpecification.hpp"
 #include "utils/ConfigurationManager.hpp"
+#include <algorithm>
 #include <cmath>
 #include <stdexcept>
 
@@ -31,6 +33,12 @@ is_rll_spatial_terrain(const Utils::ConfigurationManager& config) {
 }
 
 inline bool
+is_rll_spatial_atmosphere(const Utils::ConfigurationManager& config) {
+    return is_rll_spatial_terrain(config) &&
+           config.get_value<std::string>("initial_conditions.format", "") == "netcdf";
+}
+
+inline bool
 is_rll_profile_atmosphere(const Utils::ConfigurationManager& config) {
     return is_rll_mountain(config) && config.has_key("initial_conditions.source_file") &&
            config.get_value<std::string>("initial_conditions.format", "") == "txt";
@@ -53,14 +61,36 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
     const GridSpecification& specification) {
     const auto& h = specification.horizontal;
     const auto& v = specification.vertical;
+    const bool spatial = is_rll_spatial_atmosphere(config);
+    const bool profile_atmosphere = is_rll_profile_atmosphere(config) || spatial;
+    if (spatial) {
+        if (h.topology.q2 != HorizontalEdgeTopology::Bounded ||
+            config.has_key("initial_conditions.source_file")) {
+            throw std::runtime_error("3D RLL initialization requires bounded latitude and only "
+                                     "netcdf_reader.source_file.");
+        }
+        const auto require_fields = [&](const char* key, std::initializer_list<const char*> names) {
+            const auto fields = config.get_value<nlohmann::json>(key, nlohmann::json::array());
+            for (const char* name : names) {
+                if (std::find(fields.begin(), fields.end(), name) == fields.end()) {
+                    throw std::runtime_error(std::string("Missing RLL field in ") + key + ": " + name);
+                }
+            }
+        };
+        require_fields("netcdf_reader.variables_to_read.1d", {"thbar", "qvbar"});
+        require_fields("netcdf_reader.variables_to_read.3d", {"th", "qv", "u", "v", "w"});
+    }
     if (!is_rll_idealized(config) || h.geometry.kind != Geometry::GeometryKind::RegularLatLon ||
         h.topology.q1 != HorizontalEdgeTopology::Periodic ||
         (h.topology.q2 == HorizontalEdgeTopology::Periodic &&
             (!is_rll_mountain(config) || !h.geometry.regular_lat_lon.periodic_latitude)) ||
         h.n_halo_cells < 2 || h.nx < 8 || h.ny < 4 || v.nz < 3 ||
-        !v.uses_uniform_analytic_coordinate()) {
+        !(v.uses_uniform_analytic_coordinate() ||
+            (profile_atmosphere && is_rll_spatial_terrain(config) &&
+                v.uses_default_stretching()))) {
         throw std::runtime_error("Full-model RLL requires a supported barotropic jet or mountain "
-                                 "configuration with uniform levels and periodic longitude.");
+                                 "configuration with uniform levels or a profile-backed spatial "
+                                 "mountain with default stretching, and periodic longitude.");
     }
     if (h.topology.q2 == HorizontalEdgeTopology::Periodic &&
         (!config.get_value<bool>("initial_conditions.rll_mountain.zonal_flow", false) ||
@@ -97,7 +127,6 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
         throw std::runtime_error("Mountain terrain requires simulation.idealized_test = "
                                  "rll_mountain; the barotropic jet case remains flat.");
     }
-    const bool profile_atmosphere = is_rll_profile_atmosphere(config);
     if (is_rll_spatial_terrain(config)) {
         const auto fields = config.get_value<nlohmann::json>("netcdf_reader.variables_to_read.2d",
             nlohmann::json::array());
@@ -127,9 +156,16 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
         const double base =
             config.get_value<double>("dynamics.forcings.sponge_layer.sponge_layer_base", -1.);
         const double timescale =
-            config.get_value<double>("dynamics.forcings.sponge_layer.inv_CRAD", -1.);
-        if (!std::isfinite(base) || base <= v.dz || base >= (v.nz - 1.5) * v.dz ||
-            !std::isfinite(timescale) || timescale <= 0.) {
+            config.get_value<double>("dynamics.forcings.sponge_layer.inv_CRAD", 60.);
+        const double base_timescale = sponge_profile(config) == SpongeProfile::Exponential
+            ? config.get_value<double>("dynamics.forcings.sponge_layer.base_timescale_s", 1800.)
+            : timescale;
+        // Stretched-grid physical bounds are checked against initialized heights
+        // by SpongeLayer; nz * dz is a computational-coordinate height.
+        if (!std::isfinite(base) || base <= v.dz ||
+            (v.uses_uniform_analytic_coordinate() && base >= (v.nz - 1.5) * v.dz) ||
+            !std::isfinite(timescale) || timescale <= 0. ||
+            !std::isfinite(base_timescale) || base_timescale <= 0.) {
             throw std::runtime_error(
                 "RLL sponge requires a positive timescale and a base inside the atmosphere.");
         }
@@ -158,6 +194,9 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
     if (profile_atmosphere && config.has_key("netcdf_reader.variables_to_read")) {
         const auto input = config.get_value<nlohmann::json>("netcdf_reader.variables_to_read");
         for (const auto& group : input.items()) {
+            if (spatial && (group.key() == "1d" || group.key() == "3d")) {
+                continue;
+            }
             if (group.key() != "2d") {
                 throw std::runtime_error(
                     "RLL spatial input currently supports surface fields only.");
@@ -185,7 +224,7 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
         throw std::runtime_error(
             "RLL requires geometry-derived geographic coordinates (fix_lonlat=false).");
     }
-    const int experiment = config.get_value<int>("initial_conditions.barotropic_jet.case");
+    const int experiment = spatial ? 1 : config.get_value<int>("initial_conditions.barotropic_jet.case");
     if (experiment != 1 && experiment != 2) {
         throw std::runtime_error("Barotropic jet case must be 1 or 2.");
     }

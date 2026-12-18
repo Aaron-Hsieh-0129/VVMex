@@ -12,15 +12,14 @@ CPU-only build agree with a GPU build bit-for-bit.
 | a different `output.precision` | identical to the model state, then rounded once on write |
 | a different backend (GPU vs CPU-only) | **not** identical by default — see below |
 
-Random perturbations are derived from the seed, timestep, and global cell
-coordinates, so repeating a run or changing its MPI decomposition does not
-change the perturbation field. Regression cases disable the forcing by default;
-the RCEMIP CTest deliberately keeps it enabled because triggering convection is
-part of that case's contract. Its fixed seed makes the perturbation itself
-bit-for-bit reproducible. The evolved FP64 fields can still differ in their low
-mantissa bits across GPU architectures or compiler versions, so the RCEMIP
-reference hashes every cell after canonical float32 narrowing. Other digest
-cases remain bit-for-bit checks.
+### CI regression inputs and checks
+
+CPU, GPU and nightly CI enable `VVM_DETERMINISTIC_FP` and use shared
+`tests/references_deterministic/` digests. Mountain and GPU physics cases
+use seed `1129`. The six idealized cases remain unforced. Digests use
+little-endian FP64 with signed zeros normalized, except for RCEMIP,
+which retains its FP32 comparison. When updating a reference, isolate
+model changes from changes to forcing and arithmetic.
 
 ## Why GPU and CPU-only differ
 
@@ -86,12 +85,12 @@ The option adds `--fmad=false` to the device compile and `-Mnofma` to the host
 compile so neither backend contracts, and defines `VVM_DETERMINISTIC_FP`, which
 switches the horizontal mean to its fixed-order form.
 
-It is **off by default**, and with it off nothing changes: a default build
-reproduces the stored baselines for its backend bit-for-bit, on both GPU and
-CPU. Turning it on changes results on *both* backends in the last ULP — that is
-the point, since agreement means meeting in the middle rather than one backend
-adopting the other's rounding. A build with the option on therefore needs its
-own reference data.
+The option is **off by default** for normal builds. In this mode CTest
+continues to use the backend-specific HDF5 baselines and JSON references.
+Only RCEMIP enables random forcing among the default digest cases. Changing
+the build option changes floating-point arithmetic. CTest also selects
+the corresponding reference set and forcing settings described above.
+Model runs outside CTest still read the supplied configuration.
 
 Measured on blaze, one rank:
 
@@ -140,12 +139,9 @@ h5diff -c build/testing_output_advection_u/vvm_output_000001.h5 \
           build_cpu/testing_output_advection_u/vvm_output_000001.h5
 ```
 
-Both baseline sets (`tests/baselines/`, `tests/baselines_cpu/`) exist because of
-what this page describes: at the default the two backends need separate
-references for the dry cases, and with physics on they need them regardless.
-Neither set changes when the option is merely available — only a build that
-turns it on produces different numbers, and that configuration is not gated by
-stored references today.
+Default builds use backend-specific data in `tests/baselines/` and
+`tests/baselines_cpu/`. CI builds with deterministic arithmetic use the
+shared JSON references described above.
 
 ## Single-precision (FP32) builds
 
