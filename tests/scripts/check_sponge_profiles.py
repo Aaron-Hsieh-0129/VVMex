@@ -1,4 +1,4 @@
-"""Check the configured sponge rates on both vertical staggerings."""
+"""Check sponge rates and the Cartesian top vorticity after one step."""
 import argparse
 import json
 from pathlib import Path
@@ -28,7 +28,8 @@ def run(args, profile):
         sponge["profile"] = profile
 
     with tempfile.TemporaryDirectory(dir=args.work) as work:
-        config["output"].update(output_dir=work, fields_to_output=["CGR_thermo", "CGR_vort"])
+        config["output"].update(output_dir=work, fields_to_output=[
+            "CGR_thermo", "CGR_vort", "xi", "eta", "zeta"])
         path = Path(work) / "config.json"
         path.write_text(json.dumps(config))
         command = [args.launcher, *mpi_bind_args(), "-n", "1"]
@@ -36,7 +37,17 @@ def run(args, profile):
             command.append(args.wrapper)
         subprocess.run([*command, args.executable, path], cwd=ROOT, check=True)
         with h5py.File(Path(work) / "vvm_output_000000.h5") as output:
-            return [output["Step0"][field][:] for field in ("CGR_thermo", "CGR_vort")]
+            rates = [output["Step0"][field][:] for field in ("CGR_thermo", "CGR_vort")]
+            initial = output["Step0/zeta"][-1].sum(dtype=np.float64)
+        with h5py.File(Path(work) / "vvm_output_000001.h5") as output:
+            for field in ("xi", "eta"):
+                np.testing.assert_array_equal(output["Step0"][field][-1], 0)
+            # Periodic advection preserves the sum. Only the sponge changes it.
+            assert initial > 0
+            expected = initial * (1 - config["simulation"]["dt_s"] / sponge["inv_CRAD"])
+            final = output["Step0/zeta"][-1].sum(dtype=np.float64)
+            np.testing.assert_allclose(final, expected, rtol=1e-6)
+        return rates
 
 
 def main():

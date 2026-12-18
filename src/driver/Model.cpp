@@ -215,24 +215,7 @@ Model::init() {
             }
         }
 
-        // ---------------------------------------------------------
-        // Physical vorticity
-        // ---------------------------------------------------------
-        halo_exchanger_.exchange_multiple_halos(dynamics_boundary_fields_);
-        for (const auto& target : dynamics_boundary_targets_) {
-            if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian &&
-                target.name != "xi" && target.name != "eta") {
-                bc_manager_.apply_horizontal_bcs(*target.field);
-            }
-            if (target.name == "zeta") {
-                // Both wind solvers use physical top zeta as the horizontal
-                // elliptic right-hand side. Preserve it across a restart.
-                bc_manager_.apply_zero_gradient(*target.field);
-            }
-            else {
-                bc_manager_.apply_vorticity_bc(*target.field);
-            }
-        }
+        apply_physical_vorticity_boundaries();
 
         // qp is diagnostic and is not part of the checkpoint.
         if (p3_) {
@@ -296,6 +279,23 @@ Model::init() {
 
     if (restart_enabled) {
         dycore_->initialize_restart_history(initializer.restored_canonical_horizontal_state());
+    }
+}
+
+void
+Model::apply_physical_vorticity_boundaries() {
+    halo_exchanger_.exchange_multiple_halos(dynamics_boundary_fields_);
+    for (const auto& target : dynamics_boundary_targets_) {
+        if (target.name == "zeta") {
+            if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
+                bc_manager_.apply_horizontal_bcs(*target.field);
+            }
+            // Top zeta is the streamfunction RHS on the highest wind level.
+            bc_manager_.apply_zero_gradient(*target.field);
+        }
+        else {
+            bc_manager_.apply_vorticity_bc(*target.field);
+        }
     }
 }
 
@@ -660,22 +660,7 @@ Model::run_step(VVM::Real dt) {
 
     if (turbulence_ || sponge_layer_ || enable_surface_process_ || area_mean_nudging_) {
         VVM::Utils::Timer timer("halo_exchange");
-        halo_exchanger_.exchange_multiple_halos(dynamics_boundary_fields_);
-        for (const auto& target : dynamics_boundary_targets_) {
-            if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian &&
-                target.name != "xi" && target.name != "eta") {
-                bc_manager_.apply_horizontal_bcs(*target.field);
-            }
-            if (target.name == "zeta" &&
-                grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
-                // Mapped dynamics advance physical top zeta as the horizontal elliptic
-                // right-hand side. Keep that value for the wind recovery.
-                bc_manager_.apply_zero_gradient(*target.field);
-            }
-            else {
-                bc_manager_.apply_vorticity_bc(*target.field);
-            }
-        }
+        apply_physical_vorticity_boundaries();
         dycore_->compute_zeta_vertical_structure(state_);
 
         dycore_->finish_physical_vorticity_update();

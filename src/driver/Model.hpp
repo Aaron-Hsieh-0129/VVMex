@@ -101,6 +101,7 @@ private:
 
     bool field_cache_ready_ = false;
     void ensure_field_cache();
+    void apply_physical_vorticity_boundaries();
 };
 
 }
