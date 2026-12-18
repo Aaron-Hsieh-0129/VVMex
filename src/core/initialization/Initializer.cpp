@@ -563,7 +563,7 @@ Initializer::initialize_spatial_wind() const {
     bc.apply_horizontal_bcs(w);
     bc.apply_dirichlet_zero(w);
     Kokkos::deep_copy(state_.get_field<3>("W3DNM1").get_mutable_device_data(), w.get_device_data());
-    for (const char* name : {"th", "qv", "qc", "qi"}) {
+    for (const char* name : {"th", "qv", "qc", "qi", "nc", "ni", "qr", "nr", "qm", "bm"}) {
         if (state_.has_field(name)) {
             auto& field = state_.get_field<3>(name);
             bc.apply_horizontal_bcs(field);
@@ -576,23 +576,6 @@ Initializer::initialize_spatial_wind() const {
         }
     }
 
-    // ERA5 has cloud mass but no P3 number moments. Assume 10 micron
-    // liquid drops and 50 micron solid ice spheres (radii) at cold start.
-    if (config_.get_value<bool>("physics.p3.enable_p3", false)) {
-        const auto qc = state_.get_field<3>("qc").get_device_data();
-        const auto qi = state_.get_field<3>("qi").get_device_data();
-        auto nc = state_.get_field<3>("nc").get_mutable_device_data();
-        auto ni = state_.get_field<3>("ni").get_mutable_device_data();
-        const Real max_ni = config_.get_value<Real>("physics.p3.max_total_ni", real(2.e6));
-        Kokkos::parallel_for("SpatialCloudNumbers",
-            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0},
-                {grid_.get_local_total_points_z(), grid_.get_local_total_points_y(),
-                    grid_.get_local_total_points_x()}),
-            KOKKOS_LAMBDA(int k, int j, int i) {
-                nc(k, j, i) = qc(k, j, i) / real(4.1887902e-12);
-                ni(k, j, i) = Kokkos::min(max_ni, qi(k, j, i) / real(4.8014008e-10));
-            });
-    }
     initialize_mapped_curl();
     auto& zeta = state_.get_field<3>("zeta");
     halo_exchanger_.exchange_halos(zeta);

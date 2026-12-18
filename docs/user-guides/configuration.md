@@ -226,7 +226,7 @@ Other modes have the input rules in the table above.
 | --- | --- | --- | --- |
 | `format` | string | *required unless idealized* | `txt` or `netcdf`; any other value is rejected. `txt` reads a sounding through `TxtReader`. |
 | `source_file` | string | *required unless idealized* | Path to the profile used to initialize pressure, thermodynamics, and winds. Required whenever `format` is `txt`. |
-| `diagnose_wind_from_vorticity` | bool | `false` | Diagnose initial winds when the wind solver is active. Mapped grids do this automatically on a fresh start. |
+| `diagnose_wind_from_vorticity` | bool | `false` | Diagnose initial winds when the wind solver is active. Mapped grids do this automatically except when importing 3-D RLL winds. |
 | `gaussian_mountain.height_m`, `.half_width_m` | real | `800`, `2000` | Positive peak height and width in meters. Leave at least two atmospheric levels above the peak. |
 | `gaussian_mountain.center_x_m` | real | half the domain length | Horizontal center of Cartesian terrain in meters. |
 | `perturbation` | string | `"none"` | Initial perturbation preset: `none`, `2dbubble`, or `3dbubble`. Skipped entirely when `restart.enable` is true. |
@@ -285,12 +285,12 @@ For a complete analytic case copy `tests/configs/barotropic_jet_case1.json`
 or `tests/configs/rll_mountain.json`. Both modes require `regular_latlon`,
 `nx >= 8`, `ny >= 4`, periodic longitude and normally bounded latitude.
 Use uniform `default` levels with `nz >= 3` for the jet and `nz >= 8` for
-mountains. A mountain with a text profile **and** NetCDF terrain can also
-use stretched `default` levels.
+mountains. With NetCDF terrain, a text sounding or a 3-D NetCDF atmosphere also
+supports stretched `default` levels.
 
 | Key under `initial_conditions` | Meaning |
 | --- | --- |
-| `barotropic_jet.case` | Required in both modes. Select 1 or 2. |
+| `barotropic_jet.case` | Select 1 or 2. Omit for a 3-D NetCDF atmosphere. |
 | `barotropic_jet.jet_scale`, `.perturbation_scale` | Each defaults to 1. Choose 1 to include or 0 to remove that component. |
 | `rll_mountain.terrain_source` | `analytic` by default. Select `netcdf` for spatial terrain. Omit the entire mountain block for a flat jet. |
 | `rll_mountain.height_m`, `.half_width_m` | Required for analytic terrain. Height ranges from zero to `(nz - n_halo_cells - 3) * dz`. Three positive half-widths must fit strictly inside each latitude wall from the center. |
@@ -335,10 +335,17 @@ supplies the reference atmosphere and the NetCDF file supplies the surface.
 
 For these two RLL modes, use the following rules when merging the blocks.
 
-- A dry analytic case omits external input files. For a profile-backed
-  mountain, supply `format: "txt"` and a sounding. The spatial reader
-  accepts only the `2d` group. Omit `lon` and `lat`. Include `topo` only
-  for NetCDF terrain, where it is mandatory. Keep
+- A dry analytic case omits external input files. For a text sounding,
+  set `initial_conditions.format` to `txt` and supply `initial_conditions.source_file`.
+  Only the `2d` spatial input group is available with a sounding.
+- To import a 3-D atmosphere, use bounded latitude, set both
+  `initial_conditions.format` and `initial_conditions.rll_mountain.terrain_source`
+  to `netcdf` and specify only `netcdf_reader.source_file`. Under
+  `netcdf_reader.variables_to_read`, include `thbar` and `qvbar` in `1d`,
+  `topo` in `2d`, and `th`, `qv`, `u`, `v` and `w` in `3d` (nz, ny, nx).
+  The initial vorticity is diagnosed from the imported staggered winds.
+- For either input method, omit `lon` and `lat`. Include `topo` with units
+  `grid` only for NetCDF terrain, where it is mandatory. Keep
   `reapply_spatial_initial_conditions` false with NetCDF terrain.
 - Each `topo` value is an integer vertical index. Zero means flat. Nonzero
   indices run from `n_halo_cells - 1` to `nz - 3` inclusive. Use
@@ -976,8 +983,8 @@ At the lid the default rate is 30 times the base rate. The lid is the last
 physical `z_up`. On a stretched grid, use the initialized heights when
 choosing the base. The startup log prints both heights and timescales.
 
-For the RLL mountain case, supply a text profile and set the base above
-`dz`. Uniform RLL levels also require `base < (nz - 1.5) * dz`.
+For RLL mountains, supply a text sounding or a 3-D NetCDF atmosphere and set
+the base above `dz`. Uniform RLL levels also require `base < (nz - 1.5) * dz`.
 The following example selects exponential damping for stretched terrain.
 
 ```json
@@ -1266,7 +1273,14 @@ on the rank, so no fixed number is correct for all runs.
 | `do_predict_nc` | bool | `true` | Predict cloud droplet number concentration. |
 | `do_prescribed_ccn` | bool | `false` | Use prescribed CCN. |
 | `output_stage_diagnostics` | bool | `false` | Register P3 stage fields such as `qc_before_p3` and `qc_after_p3`. Add desired names to `output.fields_to_output`. The default P3 bubble shear profile also enables these fields. |
-| `max_total_ni` | real | `2000.0e3` | Cap on total ice number concentration. |
+| `max_total_ni` | real | `2000.0e3` | Cap on total ice number concentration (m⁻³). |
+
+For a 3-D RLL cold start, list any available `qc`, `qi`, `nc` and `ni` in
+`netcdf_reader.variables_to_read.3d`. P3 preserves supplied number mixing
+ratios (kg⁻¹). It estimates each omitted number from the corresponding mass
+using radii of 10 µm for droplets and 50 µm for solid ice. The estimated
+`ni` is capped at `max_total_ni / ρ` using the local P3 air density.
+Restart uses the checkpoint values.
 
 ### `physics.microphysics`
 
