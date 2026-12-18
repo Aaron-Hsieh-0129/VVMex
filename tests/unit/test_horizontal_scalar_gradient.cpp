@@ -64,6 +64,7 @@ set_constant_inverse_metric(HorizontalGeometryDeviceView& geometry,
     geometry.inv_sqrt_g = GeometryField2D::constant_value(VVM::real(1.0));
     geometry.sqrt_g_g_contra.a11 = GeometryField2D::constant_value(g11);
     geometry.sqrt_g_g_contra.a12 = GeometryField2D::constant_value(g12);
+    geometry.sqrt_g_g_contra.a21 = geometry.sqrt_g_g_contra.a12;
     geometry.sqrt_g_g_contra.a22 = GeometryField2D::constant_value(g22);
 }
 
@@ -121,7 +122,7 @@ test_cross_metric_affine_gradient() {
     const VVM::Real expected_q2 = VVM::real(0.5) * slope_q1 + VVM::real(1.5) * slope_q2;
 
     check(close(result_host(0), expected_q1), "The U gradient component must include g11 and g12");
-    check(close(result_host(1), expected_q2), "The V gradient component must include g12 and g22");
+    check(close(result_host(1), expected_q2), "The V gradient component must include g21 and g22");
 }
 
 void

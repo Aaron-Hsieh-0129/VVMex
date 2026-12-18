@@ -239,6 +239,7 @@ CartesianGeometry::device_view_impl(const HorizontalLocation location) const {
 
     result.sqrt_g_g_contra.a11 = one;
     result.sqrt_g_g_contra.a12 = zero;
+    result.sqrt_g_g_contra.a21 = zero;
     result.sqrt_g_g_contra.a22 = one;
 
     result.physical_to_contravariant.a11 = one;

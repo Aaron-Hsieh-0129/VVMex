@@ -479,7 +479,7 @@ public:
                    b22 = basis_22_->get_mutable_device_data();
         // Analytic harmonic covectors for any orthogonal metric depending
         // only on q2. This also retains the inexpensive spherical channel path.
-        if (zero(gu.sqrt_g_g_contra.a12) && zero(gv.sqrt_g_g_contra.a12) &&
+        if (zero(gu.sqrt_g_g_contra.a21) && zero(gv.sqrt_g_g_contra.a12) &&
             row(gu.sqrt_g_g_contra.a11) && row(gv.sqrt_g_g_contra.a22)) {
             Kokkos::deep_copy(b11, real(1.0));
             const auto weighted22 = gv.sqrt_g_g_contra.a22;

@@ -1,6 +1,7 @@
 // Turbulence scheme for Shuts & Grey (1994)
 
 #include "TurbulenceProcess.hpp"
+#include "UnitHorizontalDiffusionRate.hpp"
 #include "core/geometry/GeometryKind.hpp"
 #include "core/geometry/HorizontalLocation.hpp"
 #include "core/initialization/StartupCollectives.hpp"
@@ -182,44 +183,6 @@ physical_horizontal_shear_12(const CovariantHorizontalStrain& strain,
     return b11 * b12 * strain.r11 + (b11 * b22 + b21 * b12) * strain.r12 + b21 * b22 * strain.r22;
 }
 
-// Unit-diffusivity row bounds for the orthogonal RLL operators. Averages of
-// coefficients bounded by K are also bounded by K. Dropping terrain masks
-// and closed-wall flux constraints only increases these nonnegative rates.
-// The bound therefore covers spatially varying Kh/Km without modifying fluxes.
-struct UnitHorizontalDiffusionRate {
-    Kokkos::View<Dynamics::Operators::HorizontalFluxDivergenceDeviceView> divergence;
-    Kokkos::View<Dynamics::Operators::HorizontalScalarGradientDeviceView> gradient;
-    Kokkos::View<Dynamics::Operators::HorizontalScalarGradientAtUVDeviceView> gradient_uv;
-    int h, nx;
-
-    KOKKOS_INLINE_FUNCTION void
-    operator()(const int index, Real& maximum) const {
-        const int i = h + index % nx;
-        const int j = h + index / nx;
-        Dynamics::Operators::ScalarStencilAtT t{};
-        Dynamics::Operators::ScalarStencilAtZ z{};
-        t.center = z.center = real(1.0);
-        const auto gt = gradient().calculate_uv_around_t(j, i, t);
-        const auto gz = gradient().calculate_vu_around_z(j, i, z);
-        const auto gu = gradient_uv().calculate_tz_around_u(j, i, t);
-        const auto gv = gradient_uv().calculate_zt_around_v(j, i, t);
-        const Real rates[4] = {
-            -divergence().at_t(j, i, gt.q1_at_u_j_i, gt.q1_at_u_j_im1,
-                gt.q2_at_v_j_i, gt.q2_at_v_jm1_i),
-            -divergence().at_z(j, i, gz.q1_at_v_j_ip1, gz.q1_at_v_j_i,
-                gz.q2_at_u_jp1_i, gz.q2_at_u_j_i),
-            -divergence().at_u(j, i, gu.q1_at_t_j_ip1, gu.q1_at_t_j_i,
-                gu.q2_at_z_j_i, gu.q2_at_z_jm1_i),
-            -divergence().at_v(j, i, gv.q1_at_z_j_i, gv.q1_at_z_j_im1,
-                gv.q2_at_t_jp1_i, gv.q2_at_t_j_i)};
-        for (int n = 0; n < 4; ++n) {
-            const Real rate = !Kokkos::isfinite(rates[n]) || rates[n] < real(0.0)
-                                  ? Kokkos::Experimental::infinity_v<Real> : rates[n];
-            maximum = Kokkos::max(maximum, rate);
-        }
-    }
-};
-
 struct UnitVerticalDiffusionRate {
     Core::Field<1>::ViewType rho, rho_up, flex_mid, flex_up;
     Real inverse_dz_squared;
@@ -282,9 +245,8 @@ TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
         throw std::invalid_argument("Turbulence coefficient_cap.safety_factor must be between 0 and 1.");
     }
     if (coefficient_cap_enabled_ &&
-        grid_.geometry().kind() != Core::Geometry::GeometryKind::RegularLatLon) {
-        throw std::invalid_argument("The turbulence coefficient cap currently supports regular_latlon "
-                                    "only; its nonnegative row bound assumes an orthogonal chart.");
+        grid_.geometry().kind() == Core::Geometry::GeometryKind::Cartesian) {
+        throw std::invalid_argument("The turbulence coefficient cap requires generalized dynamics.");
     }
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
         // Allocate/upload once, outside the timestep and any graph capture.
@@ -407,7 +369,7 @@ TurbulenceProcess::initialize_coefficient_cap(Core::State& state) {
     const int nx = grid_.get_local_physical_points_x();
     const int ny = grid_.get_local_physical_points_y();
     const int top_k = grid_.get_local_total_points_z() - h - 1;
-    const UnitHorizontalDiffusionRate horizontal{divergence_, gradient_, gradient_uv_, h, nx};
+    const detail::UnitHorizontalDiffusionRate horizontal{divergence_, h, nx};
     const UnitVerticalDiffusionRate vertical{state.get_field<1>("rhobar").get_device_data(),
         state.get_field<1>("rhobar_up").get_device_data(),
         params_.flex_height_coef_mid.get_device_data(),
@@ -436,7 +398,7 @@ TurbulenceProcess::initialize_coefficient_cap(Core::State& state) {
     }
     if (grid_.get_mpi_rank() == 0) {
         const Real dt = params_.get_value_host(params_.dt);
-        std::cout << "[Turbulence] RLL coefficient cap enabled: safety_factor="
+        std::cout << "[Turbulence] Coefficient cap enabled: safety_factor="
                   << coefficient_cap_safety_factor_ << " horizontal_unit_rate=" << global[0]
                   << " vertical_unit_rate=" << global[1]
                   << " dt_s=" << dt << " Km_Kh_cap_m2_s=" << diffusivity_cap(dt)

@@ -101,7 +101,7 @@ public:
 
     void compute_coefficients(Core::State& state, VVM::Real dt);
 
-    // Uniform Km/Kh ceiling for the opt-in RLL explicit-diffusion limiter.
+    // Uniform Km/Kh ceiling for the opt-in generalized explicit-diffusion limiter.
     // Requires initialize(); returns infinity when the limiter is disabled.
     VVM::Real diffusivity_cap(VVM::Real dt) const;
 
