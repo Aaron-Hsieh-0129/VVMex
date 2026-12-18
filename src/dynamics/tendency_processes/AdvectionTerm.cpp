@@ -130,11 +130,9 @@ AdvectionTerm::compute_tendency_impl(Core::State& state,
     using GeometryKind = Core::Geometry::GeometryKind;
     using Variant = MeanWindState::Variant;
     auto variant = mean_wind_variant_;
-    // Like Cartesian Takacs, RLL Takacs uses the diagnosed winds. Its terrain
-    // mask is applied to the inputs of the boundary-vorticity diagnosis.
-    const bool rll_takacs = geometry_kind == GeometryKind::RegularLatLon &&
-                            dynamic_cast<const GeneralizedTakacs*>(scheme_.get()) != nullptr;
-    if (variant == Variant::Scalar && geometry_kind != GeometryKind::Cartesian && !rll_takacs) {
+    // Takacs uses diagnosed fluxes. Terrain masking enters its boundary curl.
+    if (variant == Variant::Scalar && geometry_kind != GeometryKind::Cartesian &&
+        dynamic_cast<const GeneralizedTakacs*>(scheme_.get()) == nullptr) {
         variant = Variant::MaskedScalar;
     }
     const bool mean_winds_ready =

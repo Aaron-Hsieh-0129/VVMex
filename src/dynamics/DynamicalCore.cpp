@@ -1018,7 +1018,7 @@ DynamicalCore::update_vorticity(VVM::Real dt) {
     if (config_.get_value<std::string>("simulation.idealized_test", "none") != "twisting") {
         compute_zeta_vertical_structure(state_);
         if (enable_turbulence_ &&
-            grid_.geometry().kind() == Core::Geometry::GeometryKind::RegularLatLon) {
+            grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
             // Top diffusion needs the newly diagnosed layer below the lid before physics.
             const auto op = make_vertical_wind_diagnostic_device_view(grid_.geometry());
             const auto xi = xi_con_ref_.get(state_, "xi_con").get_device_data();
