@@ -383,6 +383,9 @@ DynamicalCore::finish_physical_vorticity_update() {
     bc_manager_.apply_horizontal_vorticity_bcs(xf, ef);
     bc_manager_.apply_vorticity_bc(xf);
     bc_manager_.apply_vorticity_bc(ef);
+    if (grid_.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Bounded) {
+        sync_physical_horizontal_vorticity_from_contravariant();
+    }
     Kokkos::deep_copy(Kokkos::DefaultExecutionSpace(),
         zeta_con_ref_.get(state_, "zeta_con").get_mutable_device_data(),
         zeta_ref_.get(state_, "zeta").get_device_data());

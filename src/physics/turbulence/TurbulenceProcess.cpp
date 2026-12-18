@@ -2,6 +2,7 @@
 
 #include "TurbulenceProcess.hpp"
 #include "UnitHorizontalDiffusionRate.hpp"
+#include "core/boundary/HorizontalBoundaryStencils.hpp"
 #include "core/geometry/GeometryKind.hpp"
 #include "core/geometry/HorizontalLocation.hpp"
 #include "core/initialization/StartupCollectives.hpp"
@@ -1170,8 +1171,15 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
             rkh(k, j, i) = rkh_val;
         });
 
-    halo_exchanger_.exchange_halos(RKM_ref_.get(state, "RKM"));
-    halo_exchanger_.exchange_halos(RKH_ref_.get(state, "RKH"));
+    auto& km = RKM_ref_.get(state, "RKM");
+    auto& kh = RKH_ref_.get(state, "RKH");
+    halo_exchanger_.exchange_halos(km);
+    halo_exchanger_.exchange_halos(kh);
+    if (grid_.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Bounded) {
+        Core::Boundary::HorizontalBoundaryStencils wall(grid_);
+        wall.fill_physical_q2_neumann_halos(km);
+        wall.fill_physical_q2_neumann_halos(kh);
+    }
 }
 
 void

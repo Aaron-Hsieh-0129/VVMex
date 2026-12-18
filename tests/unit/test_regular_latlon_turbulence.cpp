@@ -812,7 +812,8 @@ test_alternating_shear(TurbulenceProcess& turbulence, State& state, const Grid& 
             {grid.get_local_total_points_z(), grid.get_local_total_points_y(),
                 grid.get_local_total_points_x()}),
         KOKKOS_LAMBDA(int l, int j, int i) {
-            v(l, j, i) = (i % 2 ? real(12) : real(-12)) / EARTH_RADIUS;
+            const Real amplitude = j < h + NY / 2 ? real(6) : real(12);
+            v(l, j, i) = (i % 2 ? amplitude : -amplitude) / EARTH_RADIUS;
         });
     turbulence.compute_coefficients(state, real(1));
     const auto km = state.get_field<3>("RKM").get_host_data();
@@ -820,6 +821,15 @@ test_alternating_shear(TurbulenceProcess& turbulence, State& state, const Grid& 
     const auto rz = state.get_field<3>("R_zeta").get_host_data();
     const int i = h + 2;
     const int j = h + NY / 2;
+    const int north = h + NY - 1;
+    for (const auto& field : {km, kh}) {
+        check(field(k, h, i) != field(k, north, i), "wall diffusivities must differ in this test");
+        for (int d = 0; d < h; ++d) {
+            check(field(k, h - 1 - d, i) == field(k, h + d, i) &&
+                      field(k, north + 1 + d, i) == field(k, north - d, i),
+                "bounded turbulence coefficients must reflect at each latitude wall");
+        }
+    }
     check(rz(k, j, i) * rz(k, j, i - 1) < real(0) &&
               km(k, j, i) > real(10) && kh(k, j, i) > km(k, j, i),
         "opposite corner shears must not cancel before squaring");
