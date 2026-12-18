@@ -3,6 +3,7 @@
 #include "dynamics/solvers/VerticalEllipticSolver.hpp"
 #include "dynamics/solvers/HorizontalWindTopologyConstraint.hpp"
 #include "dynamics/solvers/GeneralizedWindDiagnostic.hpp"
+#include "core/configuration/RegularLatLonModelConfiguration.hpp"
 #include "core/geometry/HorizontalLocation.hpp"
 
 #include "dynamics/operators/GeneralizedTerrain.hpp"
@@ -264,20 +265,22 @@ WindSolver::initialize_generalized_restart_state(bool canonical_horizontal_state
     if (grid_.geometry().kind() == Core::Geometry::GeometryKind::Cartesian || mapped_initialized_) {
         return;
     }
+    if (bounded_q2_stencils_) {
+        bounded_q2_stencils_->fill_contravariant_wind_halos(
+            state_.get_field<3>("u_con"), state_.get_field<3>("v_con"));
+    }
+    // A spatial step-zero checkpoint precedes the first wind recovery.
+    if (state_.get_step() == 0 && Core::is_rll_spatial_atmosphere(config_)) {
+        return;
+    }
     initialize_generalized_solver(grid_.get_local_total_points_z());
     if (top_angular_momentum_) {
         top_angular_momentum_->restart();
     }
-    if (canonical_horizontal_state) {
-        if (bounded_q2_stencils_) {
-            bounded_q2_stencils_->fill_contravariant_wind_halos(
-                state_.get_field<3>("u_con"), state_.get_field<3>("v_con"));
-        }
-        if (!top_angular_momentum_) {
-            horizontal_wind_constraint_->seed_from_contravariant_wind();
-        }
+    else if (canonical_horizontal_state) {
+        horizontal_wind_constraint_->seed_from_contravariant_wind();
     }
-    else if (!top_angular_momentum_) {
+    else {
         horizontal_wind_constraint_->seed_from_physical_wind();
     }
     mapped_initialized_ = true;

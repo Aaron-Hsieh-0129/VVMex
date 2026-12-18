@@ -261,6 +261,10 @@ Model::init() {
         if (!initializer.restored_canonical_horizontal_state()) {
             dycore_->update_contravariant_wind_shadow_state();
         }
+        if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
+            bc_manager_.apply_zero_gradient(state_.get_field<3>("u_con"));
+            bc_manager_.apply_zero_gradient(state_.get_field<3>("v_con"));
+        }
     }
     else if (Core::is_rll_spatial_atmosphere(config_)) {
         // Keep the observed staggered winds through step zero. The first
