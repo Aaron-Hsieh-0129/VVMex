@@ -85,7 +85,8 @@ HorizontalEllipticSolver::validate_solve_arguments(const Core::Field<2>& right_h
         throw std::invalid_argument("HorizontalEllipticSolver requires options.iterations > 0.");
     }
 
-    if (!std::isfinite(options.diagonal_shift) || options.diagonal_shift < VVM::real(0.0)) {
+    if (options.method == Method::Jacobi &&
+        (!std::isfinite(options.diagonal_shift) || options.diagonal_shift < VVM::real(0.0))) {
 
         throw std::invalid_argument(
             "HorizontalEllipticSolver requires a finite nonnegative diagonal shift.");

@@ -59,12 +59,13 @@ struct System {
 using Systems = Kokkos::Array<System, 2>;
 
 enum Moment { Area, Reference, Potential };
-enum Norm { RR, RZ, SumZ, BB };
+enum Norm { RR, RZ, SumZ, BB, SumR, NormCount };
 
 KOKKOS_INLINE_FUNCTION void
 accumulate(double* sums, Real r, Real inverse_diagonal) {
     const double z = double(r) * inverse_diagonal;
     sums[RR] += double(r) * r;
+    sums[SumR] += r;
     sums[RZ] += double(r) * z;
     sums[SumZ] += z;
 }
@@ -80,9 +81,10 @@ struct HorizontalPcgWorkspace {
     bool rows_ready = false, rows_free_slip = false;
     Reduction<3> moments{"pcg_moments"};
     Reduction<1> centered_source{"pcg_centered_source"};
-    Reduction<4> norms[2]{Reduction<4>("pcg_norms_0"), Reduction<4>("pcg_norms_1")};
+    Reduction<NormCount> norms[2]{
+        Reduction<NormCount>("pcg_norms_0"), Reduction<NormCount>("pcg_norms_1")};
     std::unique_ptr<HorizontalMultigrid> mg;
-    Reduction<4> mg_norms[2];
+    Reduction<NormCount> mg_norms[2];
     int mg_solves = 0;
     Reduction<1> curvature{"pcg_curvature"};
 
@@ -214,7 +216,7 @@ struct HorizontalPcgWorkspace {
         const auto source = centered_source;
         Kokkos::parallel_reduce("HorizontalPCGTrueResidual",
             interior,
-            KOKKOS_LAMBDA(int j, int i, Sums<4>& local) {
+            KOKKOS_LAMBDA(int j, int i, Sums<NormCount>& local) {
                 for (int k = begin; k < end; ++k) {
                     const auto& s = systems[k];
                     const auto& row = a(j, k);
@@ -249,24 +251,31 @@ struct HorizontalPcgWorkspace {
         const auto r = norms[slot];
         const auto a = rows;
         const auto dy = grid.geometry().dq2();
+        // The Neumann operator has a constant null space. Even roundoff in
+        // the mean of the residual can be amplified by the coarse solve.
+        // Apply the projection on both sides of the V-cycle and use the
+        // same projected residual in r^T z. SumR shares the PCG reduction.
+        const double count = double(grid.get_global_points_x()) * grid.get_global_points_y();
         Kokkos::parallel_for("HorizontalMGSource", interior, KOKKOS_LAMBDA(int j, int i) {
             for (int k = 0; k < 2; ++k) {
+                const double mean = systems[k].singular ? r().value[k][SumR] / count : 0;
                 input(k, j, i) = a(j, k).fixed || r().value[k][RR] <= target[k]
                                      ? real(0)
-                                     : dy * dy * systems[k].residual(j, i);
+                                     : dy * dy * (systems[k].residual(j, i) - mean);
             }
         });
         mg->cycle();
         const auto z = mg->u->views();
         Kokkos::parallel_reduce("HorizontalMGNorms",
             interior,
-            KOKKOS_LAMBDA(int j, int i, Sums<4>& local) {
+            KOKKOS_LAMBDA(int j, int i, Sums<NormCount>& local) {
                 for (int k = 0; k < 2; ++k) {
                     if (a(j, k).fixed || r().value[k][RR] <= target[k]) {
                         continue;
                     }
                     const double v = z(k, j, i);
-                    local.value[k][RZ] += double(systems[k].residual(j, i)) * v;
+                    const double mean = systems[k].singular ? r().value[k][SumR] / count : 0;
+                    local.value[k][RZ] += (double(systems[k].residual(j, i)) - mean) * v;
                     local.value[k][SumZ] += v;
                 }
             },
@@ -337,7 +346,7 @@ struct HorizontalPcgWorkspace {
         sum(pap);
         Kokkos::parallel_reduce("HorizontalPCGUpdate",
             interior,
-            KOKKOS_LAMBDA(int j, int i, Sums<4>& local) {
+            KOKKOS_LAMBDA(int j, int i, Sums<NormCount>& local) {
                 for (int k = begin; k < end; ++k) {
                     const auto* n = current().value[k];
                     if (n[RR] <= target[k] || a(j, k).fixed) {
@@ -397,8 +406,8 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
         }
         if (!work.mg) {
             work.mg = std::make_unique<HorizontalMultigrid>(grid_, halo_exchanger_);
-            work.mg_norms[0] = Reduction<4>("mg_norms_0");
-            work.mg_norms[1] = Reduction<4>("mg_norms_1");
+            work.mg_norms[0] = Reduction<NormCount>("mg_norms_0");
+            work.mg_norms[1] = Reduction<NormCount>("mg_norms_1");
         }
     }
     work.prepare_rows(free_slip);
@@ -436,7 +445,7 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
         work.project(systems, begin, end);
         refresh();
         work.true_residual(systems, begin, end, options.psi_q2_minus, options.psi_q2_plus);
-        Sums<4> initial;
+        Sums<NormCount> initial;
         Kokkos::deep_copy(initial, work.norms[0]);
         Pair target{};
         bool converged = true;
@@ -500,7 +509,7 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
             if (!options.multigrid && (step + 1) % 8 != 0 && iterations < options.iterations) {
                 continue;
             }
-            Sums<4> estimate;
+            Sums<NormCount> estimate;
             Kokkos::deep_copy(estimate, work.norms[(step + 1) % 2]);
             bool done = true;
             for (int k = begin; k < end; ++k) {

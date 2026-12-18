@@ -808,7 +808,7 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | `pcg_max_iterations` | int | `4096` | Positive iteration limit for PCG at initialization and each time step. |
 | `pcg_relative_tolerance` | real | `1e-8` (double), `1e-4` (single) | Relative L2 residual tolerance for each potential. Must be strictly between zero and one. |
 | `iteration` | int | *required* | Sweep count for horizontal Jacobi and the Cartesian vertical solve. |
-| `WRXMU` | real | *required* | Relaxation parameter for horizontal Jacobi and the vertical solver. PCG uses the unshifted Poisson operator. |
+| `WRXMU` | real | *required* | Relaxation parameter for the vertical solver and horizontal Jacobi. With horizontal PCG it applies only to the vertical solver. Both PCG and its multigrid preconditioner use the unshifted horizontal operator. |
 | `initial_iterations` | int | *required for mapped solves* | Positive horizontal Jacobi sweep count for the first wind diagnosis. |
 | `vertical_iterations` | int | *required for mapped solves* | Positive iteration count for the mapped vertical solve. |
 | `psi_q2_plus` | real | derived | Prescribes the upper `q2` wall streamfunction in a mapped channel. The analytic RLL initializer supplies its own wall value. |

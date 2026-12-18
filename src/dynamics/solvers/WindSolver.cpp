@@ -85,7 +85,6 @@ WindSolver::WindSolver(const Core::Grid& grid,
         w_solver_method_ = WSolverMethod::JACOBI;
     }
 
-    horizontal_elliptic_options_.iterations = params_.solver_iteration;
     const auto horizontal_method =
         config.get_value<std::string>("dynamics.solver.horizontal_method", "jacobi");
     if (horizontal_method == "pcg") {
@@ -103,10 +102,13 @@ WindSolver::WindSolver(const Core::Grid& grid,
             config.get_value<double>("dynamics.solver.pcg_relative_tolerance",
                 options.relative_tolerance);
     }
-    else if (horizontal_method != "jacobi") {
+    else if (horizontal_method == "jacobi") {
+        horizontal_elliptic_options_.iterations = params_.solver_iteration;
+        horizontal_elliptic_options_.diagonal_shift = params_.get_value_host(params_.WRXMU);
+    }
+    else {
         throw std::invalid_argument("dynamics.solver.horizontal_method must be jacobi or pcg.");
     }
-    horizontal_elliptic_options_.diagonal_shift = params_.get_value_host(params_.WRXMU);
     horizontal_elliptic_options_.refresh_initial_halos =
         bounded_q2_stencils_ != nullptr ||
         grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian;

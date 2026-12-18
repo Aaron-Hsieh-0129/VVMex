@@ -95,12 +95,13 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
             "Generalized wind diagnostic requires a finite positive inverse reference dz.");
     }
 
-    if (options.horizontal.iterations <= 0 || !std::isfinite(options.horizontal.diagonal_shift) ||
-        options.horizontal.diagonal_shift < real(0.0) ||
-        !options.horizontal.refresh_initial_halos) {
+    const auto& solver = options.horizontal;
+    const bool invalid_shift = solver.method == HorizontalEllipticSolver::Method::Jacobi &&
+        (!std::isfinite(solver.diagonal_shift) || solver.diagonal_shift < real(0.0));
+    if (solver.iterations <= 0 || invalid_shift || !solver.refresh_initial_halos) {
         throw std::invalid_argument(
             "Generalized wind diagnostic requires a positive horizontal iteration count, "
-            "a nonnegative shift, and initial halo refresh.");
+            "a nonnegative shift for Jacobi, and initial halo refresh.");
     }
 
     const int nz = grid.get_local_total_points_z();

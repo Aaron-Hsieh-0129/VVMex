@@ -614,6 +614,8 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
     const Real pi = real(std::acos(-1.0));
     HorizontalEllipticSolver::Options options;
     options.method = HorizontalEllipticSolver::Method::PCG;
+    // A Jacobi-only shift must never enter the PCG operator or preconditioner.
+    options.diagonal_shift = std::numeric_limits<Real>::quiet_NaN();
     options.multigrid = multigrid;
     options.iterations = multigrid ? 200 : 400;
     options.psi_q2_minus = real(-1);
@@ -683,6 +685,25 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
                 "PCG failed to recover psi or its boundary values");
             check(std::abs(actual_t(j, i) - expected_t(j, i) + mean) < tolerance,
                 "PCG failed to recover zero-mean chi or its halos");
+        }
+    }
+
+    if (multigrid) {
+        // Reuse the hierarchy with the same streamfunction and a different
+        // Neumann source. Its constant part must not enter a coarse solve.
+        Kokkos::parallel_for("PCGChangeNeumannRHS", interior, KOKKOS_LAMBDA(int j, int i) {
+            g(j, i) = real(3) * offset - g(j, i);
+        });
+        options.diagonal_shift = real(119523.33164131649);
+        solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
+        const auto repeated_z = psi.get_host_data(), repeated_t = chi.get_host_data();
+        for (int j = h; j < ny - h; ++j) {
+            for (int i = h; i < nx - h; ++i) {
+                check(std::abs(repeated_z(j, i) - expected_z(j, i)) < tolerance,
+                    "PCG streamfunction depended on the Jacobi shift");
+                check(std::abs(repeated_t(j, i) + expected_t(j, i) - mean) < tolerance,
+                    "Multigrid failed to recover a changed Neumann source");
+            }
         }
     }
 
