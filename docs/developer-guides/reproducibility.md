@@ -14,28 +14,12 @@ CPU-only build agree with a GPU build bit-for-bit.
 
 ### CI regression inputs and checks
 
-The CPU, GPU and nightly jobs set `-DVVM_DETERMINISTIC_FP=ON`. CTest reads
-the same files under `tests/references_deterministic/` on every runner.
-The six idealized cases retain their unforced initial-value problems.
-The mountain and six GPU physics cases use `--random-seed 1129` when
-generating the temporary test configuration. This enables perturbations
-with each case's original amplitude, height range and duration. The generator
-uses the seed, timestep and global cell coordinates, so rank boundaries do
-not move the perturbations.
-
-Each digest covers a full field. The canonical FP64 representation uses
-little-endian values and maps negative zero to positive zero. Any other
-bit change fails the check. RCEMIP retains its canonical FP32 comparison
-because transcendental functions in the physics packages can differ in
-their low bits across devices. Even FP32 can differ near a rounding midpoint.
-The seven shared cases matched across CPU and GPU on gaia-ntu. Other machines
-must pass the same references.
-
-For a baseline update, run the parent revision and the candidate with the
-same compiler flags, input and rank count. Reproduce each changed field with
-the relevant fix in isolation. Compare the candidate with and without the
-new test settings separately. This keeps changes in forcing or arithmetic
-out of the attribution to a model fix.
+CPU, GPU and nightly CI enable `VVM_DETERMINISTIC_FP` and use shared
+`tests/references_deterministic/` digests. Mountain and GPU physics cases
+use seed `1129`. The six idealized cases remain unforced. Digests use
+little-endian FP64 with signed zeros normalized, except for RCEMIP,
+which retains its FP32 comparison. When updating a reference, isolate
+model changes from changes to forcing and arithmetic.
 
 ## Why GPU and CPU-only differ
 

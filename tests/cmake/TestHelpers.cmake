@@ -102,12 +102,15 @@ function(add_case_test CASE_NAME RANKS LABEL)
     endif()
 endfunction()
 
-# Same case at two rank counts, compared against each other. No stored reference:
-# the assertion is that the answer does not depend on the decomposition. 4 ranks
-# gives a 2-D (2x2) split, which is what exposes index bugs -- 2 ranks splits one
-# direction only and misses them.
+# Compare two decompositions directly, without a stored reference.
 function(add_rank_invariance_test CASE_NAME RANKS)
+    cmake_parse_arguments(PAIR "AFFINE" "" "" ${ARGN})
     set(TAG multirank_${CASE_NAME})
+    set(seconds ${VVM_TEST_SECONDS})
+    if(PAIR_AFFINE)
+        set(TAG multirank_affine_${CASE_NAME})
+        set(seconds 2)
+    endif()
     set(CFG1 ${CMAKE_BINARY_DIR}/test_configs/${TAG}_r1.json)
     set(CFGN ${CMAKE_BINARY_DIR}/test_configs/${TAG}_r${RANKS}.json)
     set(ODIR1 ${CMAKE_BINARY_DIR}/testing_output_${TAG}_r1)
@@ -118,7 +121,7 @@ function(add_rank_invariance_test CASE_NAME RANKS)
                      -DPY=${Python3_EXECUTABLE} -DSCRIPT=${TEST_DIR}/scripts/make_test_config.py
                      -DCASE=${CASE_NAME} -DSRC=${CASE_DIR}
                      -DCFG1=${CFG1} -DCFGN=${CFGN} -DODIR1=${ODIR1} -DODIRN=${ODIRN}
-                     -DSECONDS=${VVM_TEST_SECONDS}
+                     -DSECONDS=${seconds} -DAFFINE=${PAIR_AFFINE}
                      -P ${TEST_DIR}/scripts/prep_pair.cmake
              WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
 

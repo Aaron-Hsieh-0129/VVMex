@@ -32,6 +32,8 @@ def main():
                    help='enable the source case random perturbation settings')
     p.add_argument('--random-seed', type=int,
                    help='enable deterministic perturbations with this explicit seed')
+    p.add_argument('--affine-turbulence', action='store_true',
+                   help='exercise the skew-grid mountain case with turbulence')
     a = p.parse_args()
 
     src = os.path.join(a.source_dir, a.case + '.json')
@@ -50,6 +52,22 @@ def main():
         c['grid']['ny'] = a.ny
     if a.no_spatial_input:
         c.pop('netcdf_reader', None)
+
+    if a.affine_turbulence:
+        if a.case != 'mountain':
+            p.error('--affine-turbulence requires the mountain case')
+        g = c['grid']
+        g['horizontal'] = {
+            'nx': g['nx'], 'ny': g['ny'], 'n_halo_cells': g['n_halo_cells'],
+            'geometry': {'kind': 'affine', 'dq1': g['dx'], 'dq2': g['dy'],
+                         'basis': [1, 0.5, 0.25, 1.125]},
+            'topology': {'q1': 'periodic', 'q2': 'periodic'},
+        }
+        c['dynamics']['solver'].update(vertical_iterations=10, initial_iterations=100)
+        c['physics']['turbulence'].update(
+            enable_turbulence=True, coefficient_cap={'enable': True, 'safety_factor': 0.8})
+        c['output']['fields_to_output'] = (
+            'u v w xi eta zeta th qv RKM RKH u_con v_con xi_con eta_con'.split())
 
     rp = c.get('dynamics', {}).get('forcings', {}).get('random_perturbation')
     if a.enable_random_perturbation or a.random_seed is not None:

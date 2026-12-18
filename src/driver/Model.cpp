@@ -431,7 +431,13 @@ Model::run_step(VVM::Real dt) {
 
     if (random_forcing_) {
         VVM::Utils::Timer timer("random_perturbation");
-        random_forcing_->apply(state_);
+        // P3 exchanges th before the next horizontal stencil.
+        if (random_forcing_->apply(state_) && !p3_) {
+            auto& th = state_.get_field<3>("th");
+            halo_exchanger_.exchange_halos(th);
+            bc_manager_.apply_horizontal_bcs(th);
+            bc_manager_.apply_zero_gradient(th);
+        }
     }
 
     // P3 Microphysics based on (t+1) thermodynamics variables

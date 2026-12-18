@@ -59,16 +59,16 @@ RandomForcing::initialize(Core::State& state) {
     }
 }
 
-void
+bool
 RandomForcing::apply(Core::State& state) {
     if (!enabled_) {
-        return;
+        return false;
     }
     if (state.get_time() >= end_time_) {
-        return;
+        return false;
     }
     if (k_start_ > k_end_) {
-        return;
+        return false;
     }
 
     int nz = grid_.get_local_total_points_z();
@@ -101,7 +101,7 @@ RandomForcing::apply(Core::State& state) {
                 amp;
             th(k, j, i) += noise;
         });
-    return;
+    return true;
 }
 
 } // namespace Dynamics
