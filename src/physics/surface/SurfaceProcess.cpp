@@ -468,8 +468,6 @@ SurfaceProcess::compute_coefficients(Core::State& state) {
     auto& VEN2D = VEN2D_ref_.get(state, "VEN2D").get_mutable_device_data();
 
     const auto& hx = topo_ref_.get(state, "topo").get_device_data();
-    const auto& hxu = topou_ref_.get(state, "topou").get_device_data();
-    const auto& hxv = topov_ref_.get(state, "topov").get_device_data();
 
     int ny = grid_.get_local_total_points_y();
     int nx = grid_.get_local_total_points_x();
@@ -608,54 +606,41 @@ SurfaceProcess::compute_coefficients(Core::State& state) {
     }
     halo_exchanger_.exchange_halos(VEN2D_ref_.get(state, "VEN2D"));
 
-    bool has_topo = (params_.max_topo_idx > h);
     Kokkos::parallel_for("SFlux_uv",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({{h, h}}, {{ny - h, nx - h}}),
         KOKKOS_LAMBDA(const int j, const int i) {
-            int hx1 = hx(j, i);
-            int hxp = hx(j, i) + 1;
-            int hxup = hxu(j, i) + 1;
-            int hxvp = hxv(j, i) + 1;
+            // Halo cells can still store flat terrain as zero instead of h - 1.
+            const int here = static_cast<int>(hx(j, i));
+            const int east = Kokkos::max(h - 1, static_cast<int>(hx(j, i + 1)));
+            const int north = Kokkos::max(h - 1, static_cast<int>(hx(j + 1, i)));
 
-            if (has_topo) {
-                if (hxup > 1) {
-                    sfc_flux_u(j, i) = -VEN2D(j, i + 1) * u(hxup, j, i);
-                }
-                else {
-                    sfc_flux_u(j, i) = -VEN2D(j, i) * u(hxp, j, i);
-                }
-                if (hxvp > 1) {
-                    sfc_flux_v(j, i) = -VEN2D(j, i) * v(hxvp, j, i);
-                }
-                else {
-                    sfc_flux_v(j, i) = -VEN2D(j + 1, i) * v(hxp, j, i);
-                }
+            const int hxp = here + 1;
+            const int hxup = (east > here) ? east + 1 : 1;
+            const int hxvp = (north > here) ? north + 1 : 1;
+
+            Real UW, WV;
+            if (hxup > 1) {
+                UW = -VEN2D(j, i + 1) * u(hxup, j, i);
+            }
+            else if (here > east) {
+                UW = -VEN2D(j, i) * u(hxp, j, i);
             }
             else {
-                sfc_flux_u(j, i) = -real(0.5) * (VEN2D(j, i) + VEN2D(j, i + 1)) * u(h, j, i);
-                sfc_flux_v(j, i) = -real(0.5) * (VEN2D(j, i) + VEN2D(j + 1, i)) * v(h, j, i);
+                UW = -real(0.5) * (VEN2D(j, i) + VEN2D(j, i + 1)) * u(hxp, j, i);
             }
-        });
 
-    Kokkos::parallel_for("SFlux_uv",
-        Kokkos::MDRangePolicy<Kokkos::Rank<2>>({{h, h}}, {{ny - h, nx - h}}),
-        KOKKOS_LAMBDA(const int j, const int i) {
-            int hx1 = hx(j, i);
-            int hxu1 = hxu(j, i);
-            int hxv1 = hxv(j, i);
-
-            if (hxu1 > 0) {
-                sfc_flux_u(j, i) = sfc_flux_u(j, i) * rhobar_up(hxu1);
+            if (hxvp > 1) {
+                WV = -VEN2D(j + 1, i) * v(hxvp, j, i);
+            }
+            else if (here > north) {
+                WV = -VEN2D(j, i) * v(hxp, j, i);
             }
             else {
-                sfc_flux_u(j, i) = sfc_flux_u(j, i) * rhobar_up(hx1);
+                WV = -real(0.5) * (VEN2D(j, i) + VEN2D(j + 1, i)) * v(hxp, j, i);
             }
-            if (hxv1 > 0) {
-                sfc_flux_v(j, i) = sfc_flux_v(j, i) * rhobar_up(hxv1);
-            }
-            else {
-                sfc_flux_v(j, i) = sfc_flux_v(j, i) * rhobar_up(hx1);
-            }
+
+            sfc_flux_u(j, i) = UW * rhobar_up((hxup > 1 ? hxup : hxp) - 1);
+            sfc_flux_v(j, i) = WV * rhobar_up((hxvp > 1 ? hxvp : hxp) - 1);
         });
 }
 

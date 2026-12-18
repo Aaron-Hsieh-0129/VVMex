@@ -352,8 +352,6 @@ initialize_surface_fixture(
 
     fill<2>(state, "topov", flat_topo);
 
-    // max_topo_idx <= h makes SurfaceProcess use the
-    // flat-terrain momentum-flux branch.
     params.max_topo_idx = h - 1;
 
     // ------------------------------------------------------------
@@ -663,6 +661,64 @@ test_horizontal_rotational_symmetry(SurfaceProcess& surface, State& state, const
     }
 
     report("RLL surface: physical-wind rotational symmetry", before);
+}
+
+// Prescribe land exchange velocities independently of the terrain. Only the
+// first open face has nonzero wind, and its density differs from lower levels.
+void
+test_terrain_drag(SurfaceProcess& surface, State& state, Parameters& params, const Grid& grid) {
+    const int before = failures;
+    const int h = grid.get_halo_cells();
+    const int j = h + 2;
+    const int i = h + 2;
+    const int high = h + 1;
+    params.max_topo_idx = high + h;
+    ensure_2d_field(state, "cmx", grid.get_local_total_points_y(), grid.get_local_total_points_x());
+    fill<2>(state, "sea_land_ice_mask", real(1.0));
+    auto u = state.get_field<3>("u").get_mutable_device_data();
+    auto v = state.get_field<3>("v").get_mutable_device_data();
+    auto rho = state.get_field<1>("rhobar_up").get_mutable_device_data();
+    auto topo = state.get_field<2>("topo").get_mutable_device_data();
+    auto cmx = state.get_field<2>("cmx").get_mutable_device_data();
+    const Real rho_high = real(0.75);
+    const Real rho_low = real(1.25);
+    const Real c0 = real(0.002);
+    const Real c1 = real(0.1);
+    auto run = [&](int here, int east, int north, Real cu, Real cv, const std::string& label) {
+        const int zu = std::max(here, east);
+        const int zv = std::max(here, north);
+        fill<3>(state, "u", real(0.0));
+        fill<3>(state, "v", real(0.0));
+        fill<2>(state, "topo", here);
+        fill<2>(state, "topou", real(0.0));
+        fill<2>(state, "topov", real(0.0));
+        fill<2>(state, "cmx", c0);
+        auto topou = state.get_field<2>("topou").get_mutable_device_data();
+        auto topov = state.get_field<2>("topov").get_mutable_device_data();
+        Kokkos::parallel_for("SetDragTestFace", 1, KOKKOS_LAMBDA(const int) {
+            topo(j, i + 1) = east;
+            topo(j + 1, i) = north;
+            topou(j, i) = east > here ? east : 0;
+            topov(j, i) = north > here ? north : 0;
+            cmx(j, i + 1) = cmx(j + 1, i) = c1;
+            rho(high) = rho_high;
+            rho(h) = rho_low;
+            u(zu + 1, j, i) = WIND_SPEED;
+            v(zv + 1, j, i) = -WIND_SPEED;
+        });
+        surface.compute_coefficients(state);
+        const Real uw = -cu * WIND_SPEED * (zu == high ? rho_high : rho_low);
+        const Real wv = cv * WIND_SPEED * (zv == high ? rho_high : rho_low);
+        check_near(state.get_field<2>("sfc_flux_u").get_host_data()(j, i), uw, label + " u");
+        check_near(state.get_field<2>("sfc_flux_v").get_host_data()(j, i), wv, label + " v");
+    };
+    const Real mean = real(0.5) * (c0 + c1);
+    run(high, h, h, c0, c0, "higher west/south with smaller coefficient");
+    run(h, high, high, c1, c1, "higher east/north with larger coefficient");
+    run(high, high, high, mean, mean, "equal terrain above sea level");
+    run(h, high, h - 1, c1, c0, "higher east, lower north");
+    run(h, h - 1, high, c0, c1, "lower east, higher north");
+    report("RLL surface: staggered momentum flux over terrain", before);
 }
 
 // ============================================================================
@@ -985,6 +1041,15 @@ main(int argc, char** argv) {
         test_latitude_independence(surface, state, grid);
 
         test_surface_tendency_coupling(surface, state, grid);
+
+        auto land_config = make_configuration();
+        land_config["physics"]["surface_process"]["land_scheme"] = "noahlsm";
+        const auto land_path = temporary.path() / "terrain_drag.json";
+        write_json(land_path, land_config);
+        ConfigurationManager land(land_path.string());
+        SurfaceProcess land_surface(land, grid, params, halo, state);
+        initialize_surface_fixture(state, params, grid, land_surface);
+        test_terrain_drag(land_surface, state, params, grid);
 
         Kokkos::fence();
 
