@@ -1008,8 +1008,9 @@ HaloExchanger::exchange_face_halos_impl(FieldT& first, FieldT* second, int depth
 
     auto first_data = first.get_mutable_device_data();
     auto second_data = second ? second->get_mutable_device_data() : first_data;
-    const int nx_phys = grid_ref_.get_local_physical_points_x();
-    const int ny_phys = grid_ref_.get_local_physical_points_y();
+    // Multigrid levels shrink the plane but retain the original halo width.
+    const int nx_phys = static_cast<int>(first_data.extent(Dim - 1)) - 2 * offset;
+    const int ny_phys = static_cast<int>(first_data.extent(Dim - 2)) - 2 * offset;
     const int nz = Dim == 3 ? static_cast<int>(first_data.extent(0)) : 1;
     const size_t fields = second ? 2 : 1;
     const size_t stride_x = static_cast<size_t>(nz) * ny_phys * h;

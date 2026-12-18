@@ -88,6 +88,54 @@ struct HorizontalPcgWorkspace {
     int mg_solves = 0;
     Reduction<1> curvature{"pcg_curvature"};
 
+#if defined(ENABLE_NCCL)
+    // Only the V-cycle uses fixed workspace addresses and a fixed schedule.
+    // The PCG residual checks and changes of RHS remain outside capture.
+    cudaGraphExec_t cycle_graph = nullptr;
+    bool cycle_warmed = false;
+
+    ~HorizontalPcgWorkspace() {
+        if (cycle_graph) {
+            cudaGraphExecDestroy(cycle_graph);
+        }
+    }
+
+    void
+    apply_cycle() {
+        if (!cycle_warmed) {
+            mg->cycle();
+            cycle_warmed = true;
+            return;
+        }
+        const auto stream = Kokkos::DefaultExecutionSpace().cuda_stream();
+        const auto check = [](cudaError_t status) {
+            if (status != cudaSuccess) {
+                throw std::runtime_error(std::string("Multigrid CUDA graph: ") +
+                                         cudaGetErrorString(status));
+            }
+        };
+        if (!cycle_graph) {
+            cudaGraph_t graph = nullptr;
+            check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
+            try {
+                mg->cycle();
+            }
+            catch (...) {
+                cudaStreamEndCapture(stream, &graph);
+                if (graph) {
+                    cudaGraphDestroy(graph);
+                }
+                throw;
+            }
+            check(cudaStreamEndCapture(stream, &graph));
+            const auto status = cudaGraphInstantiate(&cycle_graph, graph, nullptr, nullptr, 0);
+            cudaGraphDestroy(graph);
+            check(status);
+        }
+        check(cudaGraphLaunch(cycle_graph, stream));
+    }
+#endif
+
     HorizontalPcgWorkspace(const Core::Grid& grid, Core::HaloExchanger& halo, int h, int ny, int nx)
         : grid(grid), halo(halo), interior({h, h}, {ny - h, nx - h}), rows("pcg_rows", ny) {
         for (int k = 0; k < 2; ++k) {
@@ -246,7 +294,7 @@ struct HorizontalPcgWorkspace {
     }
 
     void
-    precondition(const Systems& systems, int slot, const Pair& target) const {
+    precondition(const Systems& systems, int slot, const Pair& target) {
         const auto input = mg->rhs.views();
         const auto r = norms[slot];
         const auto a = rows;
@@ -264,7 +312,15 @@ struct HorizontalPcgWorkspace {
                                      : dy * dy * (systems[k].residual(j, i) - mean);
             }
         });
-        mg->cycle();
+#if defined(ENABLE_NCCL)
+        if (mg->use_cuda_graph) {
+            apply_cycle();
+        }
+        else
+#endif
+        {
+            mg->cycle();
+        }
         const auto z = mg->u->views();
         Kokkos::parallel_reduce("HorizontalMGNorms",
             interior,
@@ -291,7 +347,7 @@ struct HorizontalPcgWorkspace {
         bool multigrid,
         const Pair& target,
         Field& pz,
-        Field& pt) const {
+        Field& pt) {
         const auto a = rows;
         const auto current = norms[iteration % 2];
         const auto other = norms[1 - iteration % 2];
@@ -409,6 +465,11 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
             work.mg_norms[0] = Reduction<NormCount>("mg_norms_0");
             work.mg_norms[1] = Reduction<NormCount>("mg_norms_1");
         }
+#if defined(ENABLE_NCCL)
+        for (auto* level = work.mg.get(); level; level = level->coarse.get()) {
+            level->use_cuda_graph = options.cuda_graph_multigrid;
+        }
+#endif
     }
     work.prepare_rows(free_slip);
     const int begin = z ? 0 : 1, end = t ? 2 : 1;

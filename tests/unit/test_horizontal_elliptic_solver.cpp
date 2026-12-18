@@ -613,6 +613,9 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
     const auto interior = Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h});
     const Real pi = real(std::acos(-1.0));
     HorizontalEllipticSolver::Options options;
+    check(options.method == HorizontalEllipticSolver::Method::Jacobi && !options.multigrid &&
+              !options.cuda_graph_multigrid,
+        "Expected Jacobi without multigrid or graph capture by default");
     options.method = HorizontalEllipticSolver::Method::PCG;
     // A Jacobi-only shift must never enter the PCG operator or preconditioner.
     options.diagonal_shift = std::numeric_limits<Real>::quiet_NaN();
@@ -695,6 +698,7 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
             g(j, i) = real(3) * offset - g(j, i);
         });
         options.diagonal_shift = real(119523.33164131649);
+        options.cuda_graph_multigrid = true;
         solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
         const auto repeated_z = psi.get_host_data(), repeated_t = chi.get_host_data();
         for (int j = h; j < ny - h; ++j) {

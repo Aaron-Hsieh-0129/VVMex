@@ -71,6 +71,7 @@ struct HorizontalMultigrid {
     Core::HaloExchanger& halo;
     MPI_Comm comm;
     Tile tile;
+    bool use_cuda_graph = false;
     Policy cells;
     Fields rhs, first, second;
     Fields *u = &first, *tmp = &second;
@@ -148,7 +149,17 @@ struct HorizontalMultigrid {
     void
     sweep(Real weight, bool initial = false) {
         if (!initial) {
-            exchange(*u);
+#if defined(ENABLE_NCCL)
+            // The five-point smoother only reads faces. Exchange both axes
+            // in one group. Transfers between levels still need the corners.
+            if (use_cuda_graph && !tile.local) {
+                halo.exchange_face_halos(u->psi, u->chi, 1);
+            }
+            else
+#endif
+            {
+                exchange(*u);
+            }
         }
         const auto t = tile;
         const auto a = rows;

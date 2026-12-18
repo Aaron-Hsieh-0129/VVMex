@@ -1454,6 +1454,7 @@ Surface values, mol/mol. Used for any gas in `active_gases` that the model does 
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
+| `cuda_graph_multigrid` | bool | `false` | Capture PCG multigrid V-cycles and exchange only the faces used by the smoother. Requires an NCCL build and explicit selection of PCG with multigrid. |
 | `cuda_graph_halo_exchange` | list | *(none)* | Fields whose halo exchange is captured into a CUDA graph, e.g. `["u", "w", "xi", "eta", "zeta", "th"]` plus hydrometeors. Ignored on CPU builds. |
 
 Only include fields that exist in the current state and are exercised by the run. If you disable a physics package, remove its fields from the list unless the code still allocates them for your case.
@@ -1554,7 +1555,7 @@ These appear in some shipped sample configurations and have no effect. They are 
 | Key | Status |
 | --- | --- |
 | `output.enable_netcdf` | Never read. Output engine selection is `output.engine` alone. |
-| `optimization.cuda_graph_solver` | Never read. Only `optimization.cuda_graph_halo_exchange` exists. |
+| `optimization.cuda_graph_solver` | Never read. See `optimization.cuda_graph_halo_exchange` and `optimization.cuda_graph_multigrid`. |
 | `constants.PSFC` | Never read. A `PSFC` parameter view is allocated but nothing assigns it from the configuration. Surface pressure comes from the sounding profile. |
 
 ## Consistency checklist
