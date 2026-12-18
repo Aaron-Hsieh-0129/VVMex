@@ -1,0 +1,276 @@
+{
+ "Step0/Tg": {
+  "digest_dtype": "float64",
+  "max": 296.1016,
+  "mean": 296.0523317067888,
+  "min": 293.6974750041221,
+  "sha256": "bdf2a67b3c3feb941dcaa45df90ab982909e74e4e050955249c1326289af6223",
+  "shape": [
+   16,
+   512
+  ]
+ },
+ "Step0/coordinates/x": {
+  "digest_dtype": "float64",
+  "max": 102200.0,
+  "mean": 51100.0,
+  "min": 0.0,
+  "sha256": "57fd94a9cefce365197d5616f25430637598bbe4238e7209467e2152f33f3998",
+  "shape": [
+   512
+  ]
+ },
+ "Step0/coordinates/y": {
+  "digest_dtype": "float64",
+  "max": 3000.0,
+  "mean": 1500.0,
+  "min": 0.0,
+  "sha256": "d2ed6a5defb247c438c6a013d84624e291776929b51e43aeac8f806ce3a75701",
+  "shape": [
+   16
+  ]
+ },
+ "Step0/coordinates/z_mid": {
+  "digest_dtype": "float64",
+  "max": 14700.0,
+  "mean": 7400.0,
+  "min": 100.0,
+  "sha256": "ad2526249315edf48a9b2a4a49f6e274e3f38427437f634aaea31452c0b55323",
+  "shape": [
+   74
+  ]
+ },
+ "Step0/eta": {
+  "digest_dtype": "float64",
+  "max": 0.0030203910885040096,
+  "mean": -5.160448207474698e-07,
+  "min": -0.0029998439913061043,
+  "sha256": "494b4de73614c974a0377f5442c18c10072d7e26c51a5845299eba8e37b1043f",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/pibar": {
+  "digest_dtype": "float64",
+  "max": 0.9825914111499782,
+  "mean": 0.7563115551387954,
+  "min": 0.5401976776896008,
+  "sha256": "72b1792b918eb5eb60cfd06a668532b22ad4be5283f96e682e3d9693a491de8f",
+  "shape": [
+   74
+  ]
+ },
+ "Step0/qv": {
+  "digest_dtype": "float64",
+  "max": 0.0,
+  "mean": 0.0,
+  "min": 0.0,
+  "sha256": "028513cbd56ed56465c85bfa3bc2fdf2b8425e517cf4cc5f122bdf2a469357a6",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/restart/W3DNM1": {
+  "digest_dtype": "float64",
+  "max": 6.535869573856541,
+  "mean": -1.4023317225265688e-18,
+  "min": -6.7841543193911855,
+  "sha256": "8b4fb275edd32a777c6dae4b2c40804570f1d547a0841bdef9092fc1553cf687",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/restart/chi": {
+  "digest_dtype": "float64",
+  "max": 26.973063314432782,
+  "mean": 6.156186671546493e-13,
+  "min": -30.52292444293301,
+  "sha256": "fd25c69ed2ee506e6f498e47b54b952f4941a30ca19d0e10d4f387110f9e2b16",
+  "shape": [
+   16,
+   512
+  ]
+ },
+ "Step0/restart/chinm1": {
+  "digest_dtype": "float64",
+  "max": 25.1388462163525,
+  "mean": 7.094880238867063e-13,
+  "min": -39.03025106961025,
+  "sha256": "12d960c0e4df81ae4636b635f933ac45edbf17bd6f72c0d345846dc8d28d24c4",
+  "shape": [
+   16,
+   512
+  ]
+ },
+ "Step0/restart/psi": {
+  "digest_dtype": "float64",
+  "max": 2.2082368650592453e-16,
+  "mean": -7.033249252683315e-27,
+  "min": -2.800496233647702e-16,
+  "sha256": "2c3efbc67b29ed9ff9c06bbfb97e71b38472fad384774a4f7201aec1e7e86a70",
+  "shape": [
+   16,
+   512
+  ]
+ },
+ "Step0/restart/psinm1": {
+  "digest_dtype": "float64",
+  "max": 2.2200754512808794e-16,
+  "mean": -6.719567264851133e-27,
+  "min": -2.775057706780354e-16,
+  "sha256": "4a35201932eb734a797fbf966c00b69317be21c2d6c62510b79ebcf14697a1d8",
+  "shape": [
+   16,
+   512
+  ]
+ },
+ "Step0/rhobar": {
+  "digest_dtype": "float64",
+  "max": 1.1098084823967964,
+  "mean": 0.577090464616656,
+  "min": 0.21610804039726864,
+  "sha256": "97d7e670542b45a4a8c8e2acd653dd1b2f96fd79044ccc1d34cb5c5d57cff502",
+  "shape": [
+   74
+  ]
+ },
+ "Step0/rhobar_up": {
+  "digest_dtype": "float64",
+  "max": 1.0997670925670295,
+  "mean": 0.5709455997781528,
+  "min": 0.21304908506055592,
+  "sha256": "04238f871ae2703018dba973ffe5e63b8e42f8f9df294a7acb77a9ec458e4f43",
+  "shape": [
+   74
+  ]
+ },
+ "Step0/th": {
+  "digest_dtype": "float64",
+  "max": 345.86366452480564,
+  "mean": 322.7010113108964,
+  "min": 299.8432936243053,
+  "sha256": "b4fed7ebe5b51a642b23f33599704124b6740b6f0c08f25cb6110a420d69d2b1",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/thbar": {
+  "digest_dtype": "float64",
+  "max": 345.8588390169057,
+  "mean": 322.7010279624732,
+  "min": 300.4316395446314,
+  "sha256": "3443bc66311c8a7b2c7faa5df44c5a9acadc5a937eb8c602a0a67a7b3886ccd5",
+  "shape": [
+   74
+  ]
+ },
+ "Step0/topo": {
+  "digest_dtype": "float64",
+  "max": 3.0,
+  "mean": 1.046875,
+  "min": 1.0,
+  "sha256": "2a6506f9cca047748374e6c6a14443e17fa5e0b1d77986eed05efe4926727ef2",
+  "shape": [
+   16,
+   512
+  ]
+ },
+ "Step0/u": {
+  "digest_dtype": "float64",
+  "max": 14.688482065304523,
+  "mean": 9.990797087845333,
+  "min": -0.013862896865783014,
+  "sha256": "c4ca03f89cb242bb2a5f07778566605f8de18a28eb1e8655b3c681370e84c913",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/v": {
+  "digest_dtype": "float64",
+  "max": 0.30365935886720774,
+  "mean": -2.5543707399559515e-07,
+  "min": -0.2828636752376033,
+  "sha256": "34135182ba33cc262f573dace928055439cd91c857263c582e2aabe696ae8445",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/w": {
+  "digest_dtype": "float64",
+  "max": 6.539712552807773,
+  "mean": -5.97387155637864e-20,
+  "min": -6.792812392543707,
+  "sha256": "9a1b0d5746bb20a95b2cb0015854fceacaad2e64544c782ad36ec27803c1acfb",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/x": {
+  "digest_dtype": "float64",
+  "max": 102200.0,
+  "mean": 51100.0,
+  "min": 0.0,
+  "sha256": "57fd94a9cefce365197d5616f25430637598bbe4238e7209467e2152f33f3998",
+  "shape": [
+   512
+  ]
+ },
+ "Step0/xi": {
+  "digest_dtype": "float64",
+  "max": 0.006766745441896792,
+  "mean": -1.2005935839507301e-09,
+  "min": -0.005925492318660475,
+  "sha256": "df50e38f94fd7bccd0ec74c41dbd6dbd0d63526dbf1dc57feb9eef78b9b96166",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ },
+ "Step0/y": {
+  "digest_dtype": "float64",
+  "max": 3000.0,
+  "mean": 1500.0,
+  "min": 0.0,
+  "sha256": "d2ed6a5defb247c438c6a013d84624e291776929b51e43aeac8f806ce3a75701",
+  "shape": [
+   16
+  ]
+ },
+ "Step0/z": {
+  "digest_dtype": "float64",
+  "max": 14700.0,
+  "mean": 7400.0,
+  "min": 100.0,
+  "sha256": "ad2526249315edf48a9b2a4a49f6e274e3f38427437f634aaea31452c0b55323",
+  "shape": [
+   74
+  ]
+ },
+ "Step0/zeta": {
+  "digest_dtype": "float64",
+  "max": 0.0023780102232304067,
+  "mean": 3.9500185744068806e-23,
+  "min": -0.0028705092732387865,
+  "sha256": "b1de58f0cb40ea24e557041085833b9210f69b7e34691bf7b5246bf8692fd80b",
+  "shape": [
+   74,
+   16,
+   512
+  ]
+ }
+}

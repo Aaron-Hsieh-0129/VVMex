@@ -113,10 +113,12 @@ def main():
             used_units.add(name)
             need(tests / "unit" / f"{name}.cpp", f"unit test {name}")
 
+    deterministic_cases = set()
     # add_vvm_test: a config under tests/configs plus a baseline per backend.
     for args in calls(text, "add_vvm_test"):
         name = args[0]
         used_baselines.add(name)
+        deterministic_cases.add(name)
         need(tests / "configs" / f"{name}.json", f"baseline case {name} config")
         for backend in ("baselines", "baselines_cpu"):
             need(tests / backend / f"{name}.h5", f"baseline case {name} {backend}")
@@ -131,6 +133,14 @@ def main():
         need(tests / "references" / f"{name}.json", f"case test {name} reference")
     for args in calls(text, "add_rank_invariance_test"):
         need(cases / f"{args[0]}.json", f"rank-invariance case {args[0]} config")
+
+    deterministic_cases.update(used_references)
+    deterministic = tests / "references_deterministic"
+    for name in sorted(deterministic_cases):
+        need(deterministic / f"{name}.json", f"deterministic reference for {name}")
+    for path in sorted(deterministic.glob("*.json")):
+        if path.stem not in deterministic_cases:
+            orphans.append(f"deterministic reference read by no test: {path.relative_to(root)}")
 
     # Model helpers name Python scripts rather than repeating launcher commands.
     for args in calls(text, "vvm_add_model_test"):

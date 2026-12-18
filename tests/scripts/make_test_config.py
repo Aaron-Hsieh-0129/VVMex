@@ -30,6 +30,8 @@ def main():
                    help='omit netcdf_reader for idealized reduced-grid smoke tests')
     p.add_argument('--enable-random-perturbation', action='store_true',
                    help='enable the source case random perturbation settings')
+    p.add_argument('--random-seed', type=int,
+                   help='enable deterministic perturbations with this explicit seed')
     a = p.parse_args()
 
     src = os.path.join(a.source_dir, a.case + '.json')
@@ -50,10 +52,12 @@ def main():
         c.pop('netcdf_reader', None)
 
     rp = c.get('dynamics', {}).get('forcings', {}).get('random_perturbation')
-    if a.enable_random_perturbation:
+    if a.enable_random_perturbation or a.random_seed is not None:
         if rp is None:
-            p.error('--enable-random-perturbation requires source case settings')
+            p.error('random perturbations require source case settings')
         rp['enable'] = True
+        if a.random_seed is not None:
+            rp['random_seed'] = a.random_seed
     elif rp is not None:
         rp['enable'] = False
     perturbation_state = 'absent' if rp is None else (

@@ -31,14 +31,20 @@ function(add_vvm_test TEST_NAME VARS_TO_TEST)
                      ${GPU_WRAP} $<TARGET_FILE:vvm> ${CFG}
              WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
 
-    separate_arguments(VARS_LIST UNIX_COMMAND "${VARS_TO_TEST}")
-
-    add_test(NAME Verify_${TEST_NAME}
-             COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/verify_output.py
-             --baseline ${VVM_BASELINE_DIR}/${TEST_NAME}.h5
-             --test_out ${ODIR}/vvm_output_000001.h5
-             --vars ${VARS_LIST}
-             --tol 1e-6)
+    if(VVM_DETERMINISTIC_FP)
+        add_test(NAME Verify_${TEST_NAME}
+                 COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/check_output.py
+                         --output ${ODIR}/vvm_output_000001.h5
+                         --reference ${VVM_REFERENCE_DIR}/${TEST_NAME}.json)
+    else()
+        separate_arguments(VARS_LIST UNIX_COMMAND "${VARS_TO_TEST}")
+        add_test(NAME Verify_${TEST_NAME}
+                 COMMAND ${Python3_EXECUTABLE} ${TEST_DIR}/scripts/verify_output.py
+                         --baseline ${VVM_BASELINE_DIR}/${TEST_NAME}.h5
+                         --test_out ${ODIR}/vvm_output_000001.h5
+                         --vars ${VARS_LIST}
+                         --tol 1e-6)
+    endif()
 
     # A hung MPI run has no other way to end: without a timeout ctest waits for
     # it forever, which turns one wedged rank into a stuck unattended suite.
@@ -56,6 +62,9 @@ endfunction()
 #   add_case_test(<case> <ranks> <label>)   label "" => default tier
 function(add_case_test CASE_NAME RANKS LABEL)
     set(EXTRA_CFG_ARGS ${ARGN})
+    if(VVM_DETERMINISTIC_FP)
+        list(APPEND EXTRA_CFG_ARGS --random-seed 1129)
+    endif()
     if(LABEL STREQUAL "")
         set(TAG ${CASE_NAME})
     else()

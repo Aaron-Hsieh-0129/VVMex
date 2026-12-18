@@ -6,7 +6,7 @@ MPI, and Python dependencies).
 
 Install the Python dependencies in the interpreter selected by CMake with
 `python3 -m pip install -r tools/ci/requirements.txt`. This includes ADIOS2 for
-BP5 restart checks and SciPy and Zarr for CLEO. GPU regressions need the HDF5
+BP5 restart checks and SciPy and Zarr for CLEO. GPU regressions with the default arithmetic need the HDF5
 baselines from Git LFS. Run `git lfs pull --include="tests/baselines/*.h5"`
 if your checkout contains pointer files.
 
@@ -24,6 +24,7 @@ reconfiguring; CMake remembers flag values in the build directory.
 | Flag | Default | Coverage |
 | --- | --- | --- |
 | `BUILD_TESTS` | OFF | Build and register project tests |
+| `VVM_DETERMINISTIC_FP` | OFF | Match CI arithmetic and shared references. CTest sets seed 1129 for mountain and GPU physics cases. |
 | `VVM_TEST_REGRESSION` | ON | Cartesian baselines, mountain digest, configuration equivalence |
 | `VVM_TEST_RLL` | OFF | Barotropic jet and RLL mountain model runs; RLL BP5 history when BP5 is also enabled |
 | `VVM_TEST_RLL_PHYSICS` | OFF | RLL turbulence, surface, and P3 model checks, plus moist P3 chunk equivalence |

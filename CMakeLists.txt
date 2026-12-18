@@ -229,13 +229,12 @@ endif()
 # across backends even with this on, because log/pow/tanh have separate device
 # and host implementations. See docs/developer-guides/reproducibility.md.
 option(VVM_DETERMINISTIC_FP "Disable FP contraction so CPU and GPU agree bit-for-bit" OFF)
+# Keep NVCC flags out of host-only compiler checks, including FindMPI.
+vvm_unset_flag(CMAKE_CXX_FLAGS "--fmad=false" "CXX flags")
 if(VVM_DETERMINISTIC_FP)
     message(STATUS "VVM deterministic FP: ON (no FMA contraction, fixed-order reductions)")
     add_compile_definitions(VVM_DETERMINISTIC_FP)
     if(VVM_ENABLE_GPU)
-        # .cpp files reach nvcc through nvcc_wrapper, so the device switch has
-        # to travel in the CXX flags as well as the CUDA ones.
-        vvm_set_flag_once(CMAKE_CXX_FLAGS  "--fmad=false" "CXX flags")
         vvm_set_flag_once(CMAKE_CUDA_FLAGS "--fmad=false" "CUDA flags")
     endif()
     if(CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
@@ -243,7 +242,6 @@ if(VVM_DETERMINISTIC_FP)
         vvm_set_flag_once(CMAKE_C_FLAGS   "-Mnofma" "C flags")
     endif()
 else()
-    vvm_unset_flag(CMAKE_CXX_FLAGS  "--fmad=false" "CXX flags")
     vvm_unset_flag(CMAKE_CUDA_FLAGS "--fmad=false" "CUDA flags")
     vvm_unset_flag(CMAKE_CXX_FLAGS  "-Mnofma"      "CXX flags")
     vvm_unset_flag(CMAKE_C_FLAGS    "-Mnofma"      "C flags")
@@ -383,6 +381,11 @@ else()
         URL_HASH SHA256=e0008c89d7f03ebbe31eb3c89d40fe529b4e4072b40331ae6b9d6599f02dff44
     )
     FetchContent_MakeAvailable(Kokkos)
+endif()
+
+if(VVM_DETERMINISTIC_FP AND VVM_ENABLE_GPU)
+    # Only Kokkos consumers compile C++ sources through nvcc_wrapper.
+    target_compile_options(Kokkos::kokkos INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:--fmad=false>")
 endif()
 
 # vvm_land is linked by nvfortran with -acc, so NVHPC drives that link through

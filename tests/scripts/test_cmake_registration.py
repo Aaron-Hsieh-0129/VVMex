@@ -37,13 +37,14 @@ add_subdirectory("{ROOT.as_posix()}/tests" tests)
 ''')
             build = source / "build"
 
-            def registry(gpu=False, **switches):
+            def registry(gpu=False, deterministic=False, **switches):
                 flags = dict(RLL=False, RLL_PHYSICS=False, REGRESSION=True,
                              BP5=False, SST=False, PHYSICS=False, MULTIRANK=False,
                              CLEO=False)
                 flags.update(switches)
                 command = ["cmake", "-S", str(source), "-B", str(build),
                            f"-DVVM_ENABLE_GPU={'ON' if gpu else 'OFF'}",
+                           f"-DVVM_DETERMINISTIC_FP={'ON' if deterministic else 'OFF'}",
                            "-DVVM_TEST_CPU_THREADS=2"]
                 command += [f"-DVVM_TEST_{k}={'ON' if v else 'OFF'}"
                             for k, v in flags.items()]
@@ -141,6 +142,16 @@ add_subdirectory("{ROOT.as_posix()}/tests" tests)
             self.assertNotIn("RESOURCE_LOCK", props(all_gpu["test_process_scheduling"]))
             self.assertIn("test_vertical_elliptic_solver_rll_r4", all_gpu)
             self.assertIn("Run_physics_rcemip", all_gpu)
+
+            self.assertNotIn("--random-seed", default["Prep_mountain"]["command"])
+            for gpu in (False, True):
+                fixed = registry(gpu=gpu, deterministic=True, PHYSICS=gpu)
+                for case in ("advection_u", "2dbubble", "mountain"):
+                    cmd = fixed["Verify_" + case]["command"]
+                    self.assertTrue(cmd[-1].endswith(f"/references_deterministic/{case}.json"))
+                for name, test in fixed.items():
+                    if name == "Prep_mountain" or name.startswith("Prep_physics_"):
+                        self.assertEqual(test["command"][-2:], ["--random-seed", "1129"])
 
             # Reconfigure the same build back to OFF: no stale registrations.
             small = registry(REGRESSION=False)
