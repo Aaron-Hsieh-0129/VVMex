@@ -827,8 +827,8 @@ an unobstructed top layer, and no net lateral or lid torque.
 
 Vertical transport uses Adams–Bashforth 2 with a first-order start, including
 after restart. The model uses the saved winds and rebuilds flux history.
-Vertical turbulent stress and sponge drag use forward Euler. With vorticity
-damping enabled, the circulation relaxes on the lid timescale
+Vertical turbulent stress and sponge drag use forward Euler. With the sponge
+and `damp_vort` enabled, the circulation relaxes on the lid timescale
 (`inv_CRAD` in seconds). Set `top_angular_momentum_reference_m2_s` in
 `dynamics.forcings.sponge_layer` to prescribe the area mean of `r u` that the
 sponge relaxes toward. For an ERA5 case, compute it from the initial top-layer
@@ -942,11 +942,23 @@ continuing a run that used that profile. Both time settings are in
 | `enable` | bool | `false` | Enable the upper sponge. |
 | `profile` | string | `"linear"` | Select `"linear"` or `"exponential"`. |
 | `damp_thermo` | bool | `true` | Relax `th` and `qv` toward their background profiles and damp active P3 scalars toward zero at `z_mid`. |
-| `damp_vort` | bool | `true` | Damp `xi` and `eta` at `z_up` and top-boundary `zeta` at the top rate. RLL uses the background-relative top vorticity when available. |
+| `damp_vort` | bool | `true` | Enable drag on top-boundary `zeta` and predicted top angular momentum. Also sets the default for `damp_horizontal_vort`. RLL uses the background-relative top vorticity when available. |
+| `damp_horizontal_vort` | bool | value of `damp_vort` | Relax `xi` and `eta` on interior `z_up` faces in the sponge layer. Both default to relaxation toward zero. |
+| `preserve_zonal_mean_eta` | bool | `false` | When horizontal damping is active, relax `eta` toward its global longitude mean at each latitude and height. The `xi` tendency is unchanged. |
 | `sponge_layer_base` | real | `-1` | Set explicitly when enabled, in meters at or above the lower boundary and strictly below the physical lid. |
 | `base_timescale_s` | real | `1800` | Positive finite relaxation time at the base for the exponential profile only. |
 | `inv_CRAD` | real | `60` | Positive finite relaxation time at the top. The model takes its reciprocal to compute the rate. |
-| `top_angular_momentum_reference_m2_s` | real | omitted | Finite reference for the area-mean relative axial angular momentum at the top, in m²/s. Applies when top angular momentum prediction and vorticity damping are enabled. |
+| `top_angular_momentum_reference_m2_s` | real | omitted | Finite reference for the area-mean relative axial angular momentum at the top, in m²/s. Applies when top angular momentum prediction and `damp_vort` are enabled. |
+
+To damp horizontal vorticity while leaving top `zeta` and angular momentum
+free of sponge drag, set `damp_vort` to `false` and `damp_horizontal_vort`
+to `true`. The `CGR_vort` output stores the rate profile even when damping
+is disabled. The startup log reports which fields use the sponge.
+
+On a regular latitude-longitude grid, `preserve_zonal_mean_eta` applies
+`-CGR_vort * (eta - mean_x(eta))` using all physical longitudes. This
+leaves the zonal-mean vertical shear unchanged by the direct sponge tendency.
+Zonally symmetric disturbances in `eta` also receive no direct damping.
 
 Both profiles have zero damping below the configured base. The top-boundary
 `zeta` rate is `1 / inv_CRAD` for either profile.

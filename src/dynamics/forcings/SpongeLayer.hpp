@@ -56,7 +56,10 @@ private:
     VVM::Real max_damping_coeff_;
 
     bool damp_thermo_ = false;
-    bool damp_vort_ = false;
+    bool damp_horizontal_vort_ = false;
+    bool damp_top_zeta_ = false;
+    bool preserve_zonal_mean_eta_ = false;
+    Kokkos::View<double*> eta_row_sums_;
 
     Core::FieldRef<1> CGR_thermo_ref_;
     Core::FieldRef<1> CGR_vort_ref_;
