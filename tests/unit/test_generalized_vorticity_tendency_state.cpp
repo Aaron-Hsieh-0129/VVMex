@@ -566,6 +566,49 @@ run_test(const std::string& path
             "physical export modified canonical prognostic storage");
     }
 
+    {
+        const int h = grid.get_halo_cells();
+        const int top = dims[0] - h - 1;
+        const int j = h + 2, i = h + 2;
+        const auto& geom = grid.geometry();
+        const Real dx = geom.dq1(), dy = geom.dq2();
+        const auto gu = geom.device_view(Core::Geometry::HorizontalLocation::U);
+        const auto gv = geom.device_view(Core::Geometry::HorizontalLocation::V);
+        for (auto name : {"rhobar", "rhobar_up"}) {
+            Kokkos::deep_copy(state.get_field<1>(name).get_mutable_device_data(), real(1));
+        }
+        for (auto name : {"u_con", "v_con"}) {
+            state.get_field<3>(name).set_to_zero();
+        }
+        Kokkos::deep_copy(params.fact1_zeta.get_mutable_device_data(), real(0));
+        Kokkos::deep_copy(params.fact2_zeta.get_mutable_device_data(), real(1));
+        Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(0.25));
+        Kokkos::deep_copy(state.get_field<3>("xi_con").get_mutable_device_data(), real(0.125));
+        Kokkos::deep_copy(state.get_field<3>("eta_con").get_mutable_device_data(), real(0.0625));
+        const auto w = state.get_field<3>("w").get_mutable_device_data();
+        Kokkos::View<Real*> expected("twisting_reference", 3);
+        Kokkos::parallel_for("SetTwistingW",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {dims[0], dims[1], dims[2]}),
+            KOKKOS_LAMBDA(int k, int y, int x) {
+                w(k, y, x) = k < top ? Real(2 * x + y) : real(0);
+            });
+        Kokkos::parallel_for("ReferenceTwisting", 1, KOKKOS_LAMBDA(int) {
+            expected(0) = real(0.0625) * (real(1) / gu.g_cov.a11(j, i) +
+                real(1) / gu.g_cov.a11(j + 1, i)) * real(2) / dx;
+            expected(1) = -real(0.125) / (gv.g_cov.a22(j, i) * dy);
+            expected(2) = real(0.25) * (real(0.125) * real(2) / dx - real(0.0625) / dy);
+        });
+        const auto ref = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), expected);
+        for (int n = 0; n < 3; ++n) {
+            part.set_to_zero();
+            reference.add_from_canonical_state(
+                state, grid, params, part, equations[n], Vorticity::Term::Twisting);
+            const Real value = part.get_host_data()(n == 2 ? top : h + 1, j, i);
+            require(std::abs(value - ref(n)) < real(128) * std::numeric_limits<Real>::epsilon() *
+                        std::abs(ref(n)), "Takacs twisting lost the w gradient or VVM eta sign");
+        }
+    }
+
     std::cout << "PASS: RLL tendency evaluation preserves prognostic state; "
                  "AB2 histories and isolated mixed AB2/FE explicit-target updates are canonical; "
                  "physical/canonical halo round trips passed";

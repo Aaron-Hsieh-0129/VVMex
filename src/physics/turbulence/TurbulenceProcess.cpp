@@ -151,7 +151,7 @@ horizontal_strain_at_z(const U1View& u1,
 
 KOKKOS_INLINE_FUNCTION
 VVM::Real
-physical_horizontal_strain_norm_squared(const CovariantHorizontalStrain& strain,
+physical_normal_strain_norm_squared(const CovariantHorizontalStrain& strain,
     const TurbulenceGeometryDeviceView& geom,
     const int j,
     const int i) noexcept {
@@ -162,12 +162,10 @@ physical_horizontal_strain_norm_squared(const CovariantHorizontalStrain& strain,
 
     const VVM::Real p11 =
         b11 * b11 * strain.r11 + VVM::real(2.0) * b11 * b21 * strain.r12 + b21 * b21 * strain.r22;
-    const VVM::Real p12 =
-        b11 * b12 * strain.r11 + (b11 * b22 + b21 * b12) * strain.r12 + b21 * b22 * strain.r22;
     const VVM::Real p22 =
         b12 * b12 * strain.r11 + VVM::real(2.0) * b12 * b22 * strain.r12 + b22 * b22 * strain.r22;
 
-    return p11 * p11 + VVM::real(2.0) * p12 * p12 + p22 * p22;
+    return p11 * p11 + p22 * p22;
 }
 
 KOKKOS_INLINE_FUNCTION
@@ -1084,11 +1082,11 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
 
     const auto& R_xi = R_xi_ref_.get(state, "R_xi").get_device_data();
     const auto& R_eta = R_eta_ref_.get(state, "R_eta").get_device_data();
-
+    const auto& R_zeta = R_zeta_ref_.get(state, "R_zeta").get_device_data();
     const auto& th = th_ref_.get(state, "th").get_device_data();
 
     const auto& z_mid = params_.z_mid.get_device_data();
-    const auto& dz_mid = params_.dz_mid.get_device_data();
+    const Real dz = dz_;
 
     const auto& flex_height_coef_mid = params_.flex_height_coef_mid.get_device_data();
     const auto& flex_height_coef_up = params_.flex_height_coef_up.get_device_data();
@@ -1119,9 +1117,12 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
         KOKKOS_LAMBDA(const int k, const int j, const int i) {
             const auto horizontal_strain = horizontal_strain_at_t(u1, u2, k, j, i, geom_t);
 
-            const VVM::Real horizontal_term =
-                real(0.5) *
-                physical_horizontal_strain_norm_squared(horizontal_strain, geom_t, j, i);
+            // Project normal strain at T and shear at Z before averaging the squares.
+            const auto square = [](Real x) { return x * x; };
+            const Real horizontal_term =
+                real(0.5) * physical_normal_strain_norm_squared(horizontal_strain, geom_t, j, i) +
+                real(0.25) * (square(R_zeta(k, j - 1, i - 1)) + square(R_zeta(k, j - 1, i)) +
+                                 square(R_zeta(k, j, i - 1)) + square(R_zeta(k, j, i)));
 
             const VVM::Real vertical_shear_term =
                 real(0.25) *
@@ -1151,15 +1152,11 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
 
             const VVM::Real DDY = DDY_top + DDY_bot;
 
-            // Physical horizontal area:
-            //
-            // dA = sqrt(g) dq1 dq2
-            //
-            // This remains valid when g12 != 0.
+            // Cartesian closure uses nominal dz even on a stretched vertical grid.
             const VVM::Real horizontal_cell_area = geom_t.sqrt_g(j, i) * geom_t.dq1 * geom_t.dq2;
 
             const VVM::Real deld =
-                Kokkos::pow(horizontal_cell_area * dz_mid(k), real(1.0) / real(3.0));
+                Kokkos::pow(horizontal_cell_area * dz, real(1.0) / real(3.0));
 
             const VVM::Real ramd0s = Kokkos::pow(real(0.23) * deld, real(2.0));
 

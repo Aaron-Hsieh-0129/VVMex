@@ -1061,6 +1061,36 @@ run_case(const Grid& grid, HaloExchanger& halo, bool stretched) {
         failures += !pass;
     }
 
+    // Change only the vorticity used for zeta. The recovered wind must be unchanged.
+    direct.reset_all();
+    replayed.reset_all();
+    direct.prepare_step(grid, sources, 0);
+    replayed.prepare_step(grid, sources, 0);
+    execute(direct_vertical, direct_horizontal, direct);
+    auto split = replayed.bind(sources);
+    Field<3> zero("zero_prognostic_vorticity",
+        {grid.get_local_total_points_z(), grid.get_local_total_points_y(),
+            grid.get_local_total_points_x()});
+    zero.set_to_zero();
+    GeneralizedWindDiagnosticFields separated{split.psi, split.psi_previous, split.chi,
+        split.chi_previous, split.zeta, split.w, split.w_previous, zero, zero,
+        split.covariant_q1_wind, split.covariant_q2_wind, split.rhobar, split.rhobar_up,
+        split.flex_mid, split.spacing, split.zonal_covariant_increment, sources.xi_con,
+        sources.eta_con};
+    GeneralizedWindDiagnostic::diagnose(grid, halo, replayed_vertical, replayed_horizontal,
+        separated, replayed.workspace(), options);
+    const auto zz = replayed.zeta.get_host_data();
+    const int h = grid.get_halo_cells();
+    const int top = grid.get_local_total_points_z() - h - 1;
+    for (int j = h; j < grid.get_local_total_points_y() - h; ++j) {
+        for (int i = h; i < grid.get_local_total_points_x() - h; ++i) {
+            failures += zz(h, j, i) != zz(top, j, i);
+        }
+    }
+    failures += snapshot(direct.w) != snapshot(replayed.w);
+    failures += snapshot(direct.covariant_q1_wind) != snapshot(replayed.covariant_q1_wind);
+    failures += snapshot(direct.covariant_q2_wind) != snapshot(replayed.covariant_q2_wind);
+
     Kokkos::fence();
     MPI_Barrier(grid.get_comm());
 

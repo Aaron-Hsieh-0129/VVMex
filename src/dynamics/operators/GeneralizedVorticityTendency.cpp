@@ -137,6 +137,95 @@ bind_horizontal_deformation_fields(const Core::State& state, const Core::Paramet
     return fields;
 }
 
+// Use the Cartesian deformation stencil in the component-form transport equation.
+// g11 varies with latitude. The two cross terms need opposite metric corrections
+// so that their antisymmetric part is the same covariant curl used for zeta.
+struct TakacsTwistingFunctor {
+    CanonicalHorizontalDeformationFields f;
+    Volume w, output;
+    Core::Geometry::GeometryField2D g11_u, g11_z, g22_v;
+    Kokkos::View<Real> fact1_zeta, fact2_zeta;
+    Real rdx, rdy;
+    int component;
+    bool evaluate = true;
+
+    KOKKOS_INLINE_FUNCTION Real
+    r_eta(int k, int j, int i) const {
+        return (w(k, j, i + 1) - w(k, j, i)) * rdx +
+               g11_u(j, i) * (f.u1(k + 1, j, i) - f.u1(k, j, i)) * f.inverse_spacing(k);
+    }
+
+    KOKKOS_INLINE_FUNCTION Real
+    r_xi(int k, int j, int i) const {
+        return (w(k, j + 1, i) - w(k, j, i)) * rdy +
+               g22_v(j, i) * (f.u2(k + 1, j, i) - f.u2(k, j, i)) * f.inverse_spacing(k);
+    }
+
+    template <bool First>
+    KOKKOS_INLINE_FUNCTION Real
+    r_zeta(int k, int j, int i) const {
+        const Real south = f.u1(k, j, i);
+        const Real north = f.u1(k, j + 1, i);
+        const Real g11 = g11_z(j, i);
+        const Real g22 = g22_v(j, i);
+        const Real shear = g11 * (north - south) * rdy +
+                           g22 * (f.u2(k, j, i + 1) - f.u2(k, j, i)) * rdx;
+        const Real metric = ((g11_u(j + 1, i) - g11) * north -
+                                (g11_u(j, i) - g11) * south) * rdy;
+        return First ? (shear - metric) / g11 : (shear + metric) / g22;
+    }
+
+    KOKKOS_INLINE_FUNCTION Real
+    xi_pair(int k, int j, int i) const {
+        return f.omega1_over_rho(k, j, i) + f.omega1_over_rho(k, j, i + 1);
+    }
+
+    KOKKOS_INLINE_FUNCTION Real
+    eta_pair(int k, int j, int i) const {
+        return -f.omega2_over_rho(k, j, i) - f.omega2_over_rho(k, j + 1, i);
+    }
+
+    KOKKOS_INLINE_FUNCTION Real
+    zeta_pair(int k, int j, int i) const {
+        return f.rho_up(k) * (f.omega3_over_rho(k, j, i) + f.omega3_over_rho(k + 1, j, i));
+    }
+
+    KOKKOS_INLINE_FUNCTION Real
+    top_term(int k, int j, int i) const {
+        return xi_pair(k, j, i) * (r_eta(k, j, i) + r_eta(k, j + 1, i)) -
+               eta_pair(k, j, i) * (r_xi(k, j, i) + r_xi(k, j, i + 1));
+    }
+
+    KOKKOS_INLINE_FUNCTION void
+    operator()(int k, int j, int i) const {
+        if (!evaluate) {
+            return;
+        }
+        Real value = real(0.0);
+        if (component == 0) {
+            for (int ii = i - 1; ii <= i; ++ii) {
+                const Real rz = f.fn2(k) * r_zeta<true>(k, j, ii) +
+                                f.fn1(k) * r_zeta<true>(k + 1, j, ii);
+                const Real re = r_eta(k, j, ii) / g11_u(j, ii) +
+                                r_eta(k, j + 1, ii) / g11_u(j + 1, ii);
+                value += -eta_pair(k, j, ii) * rz + zeta_pair(k, j, ii) * re;
+            }
+        }
+        else if (component == 1) {
+            for (int jj = j - 1; jj <= j; ++jj) {
+                const Real rz = f.fn2(k) * r_zeta<false>(k, jj, i) +
+                                f.fn1(k) * r_zeta<false>(k + 1, jj, i);
+                const Real rx = (r_xi(k, jj, i) + r_xi(k, jj, i + 1)) / g22_v(jj, i);
+                value -= xi_pair(k, jj, i) * rz + zeta_pair(k, jj, i) * rx;
+            }
+        }
+        else {
+            value = fact1_zeta() * top_term(k, j, i) + fact2_zeta() * top_term(k - 1, j, i);
+        }
+        output(k, j, i) += real(0.0625) * value;
+    }
+};
+
 struct TopFields : CanonicalVorticityFields {
     Volume u1, u2, w;
     InverseSpacing inverse_spacing_mid, inverse_spacing_up;
@@ -265,6 +354,12 @@ prepare_term_execution() {
     const auto policy = Kokkos::Experimental::require(Policy({0, 0, 0}, {1, 1, 1}),
         Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
+    if constexpr (SelectedTerm == Term::Twisting) {
+        TakacsTwistingFunctor twisting{};
+        twisting.evaluate = false;
+        Kokkos::parallel_for("PrepareTakacsTwisting", policy, twisting);
+    }
+
     if constexpr (SelectedTerm != Term::Transport) {
         HorizontalDeformationFunctor<SelectedTerm> preparation{};
         preparation.evaluate = false;
@@ -361,6 +456,33 @@ GeneralizedVorticityTendency::add_from_canonical_state(const Core::State& state,
 
         throw std::invalid_argument("Vorticity tendency output does "
                                     "not match the Grid extent.");
+    }
+
+    using Core::Geometry::GeometryKind;
+    using Core::Geometry::HorizontalLocation;
+    const auto& geometry = grid.geometry();
+    if (term == Term::Twisting && (geometry.kind() == GeometryKind::RegularLatLon ||
+                                     geometry.kind() == GeometryKind::Cartesian)) {
+        const auto gu = geometry.device_view(HorizontalLocation::U);
+        const auto gv = geometry.device_view(HorizontalLocation::V);
+        const auto gz = geometry.device_view(HorizontalLocation::Z);
+        const int begin = component == 2 ? top : h;
+        const int end = component == 2 ? top + 1 : top;
+        Kokkos::parallel_for("TakacsTwisting",
+            Kokkos::Experimental::require(Policy({begin, h, h}, {end, ny - h, nx - h}),
+                Kokkos::Experimental::WorkItemProperty::HintLightWeight),
+            TakacsTwistingFunctor{bind_horizontal_deformation_fields(state, params),
+                state.get_field<3>("w").get_device_data(),
+                output.get_mutable_device_data(),
+                gu.g_cov.a11,
+                gz.g_cov.a11,
+                gv.g_cov.a22,
+                params.fact1_zeta.get_device_data(),
+                params.fact2_zeta.get_device_data(),
+                gu.rdq1,
+                gv.rdq2,
+                component});
+        return;
     }
 
     if (component != 2) {

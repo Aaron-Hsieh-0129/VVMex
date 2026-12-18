@@ -1017,6 +1017,24 @@ DynamicalCore::update_vorticity(VVM::Real dt) {
 
     if (config_.get_value<std::string>("simulation.idealized_test", "none") != "twisting") {
         compute_zeta_vertical_structure(state_);
+        if (enable_turbulence_ &&
+            grid_.geometry().kind() == Core::Geometry::GeometryKind::RegularLatLon) {
+            // Top diffusion needs the newly diagnosed layer below the lid before physics.
+            const auto op = make_vertical_wind_diagnostic_device_view(grid_.geometry());
+            const auto xi = xi_con_ref_.get(state_, "xi_con").get_device_data();
+            const auto eta = eta_con_ref_.get(state_, "eta_con").get_device_data();
+            const auto zeta = zeta_ref_.get(state_, "zeta").get_mutable_device_data();
+            const auto dz = params_.dz_up.get_device_data();
+            const int k = nz - h - 2;
+            Kokkos::parallel_for("DiagnoseSubtopZeta",
+                Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
+                KOKKOS_LAMBDA(int j, int i) {
+                    const auto omega2 = [&](int l, int y, int x) { return -eta(l, y, x); };
+                    zeta(k, j, i) = zeta(k + 1, j, i) + dz(k) *
+                        op.calculate_vorticity_divergence_from_contravariant_at_z(
+                            xi, omega2, k, j, i);
+                });
+        }
     }
 
     // The current generalized coordinate changes only the horizontal basis,

@@ -323,15 +323,17 @@ WindSolver::prepare_generalized_wind_recovery(
         state_.get_field<3>("zeta"),
         state_.get_field<3>("w"),
         state_.get_field<3>("W3DNM1"),
-        active_xi_con,
-        active_eta_con,
+        state_.get_field<3>("xi_con"),
+        state_.get_field<3>("eta_con"),
         *mapped_covariant_q1_wind_,
         *mapped_covariant_q2_wind_,
         state_.get_field<1>("rhobar"),
         state_.get_field<1>("rhobar_up"),
         params_.flex_height_coef_mid,
         *mapped_spacing_,
-        *mapped_prescribed_zonal_covariant_increment_};
+        *mapped_prescribed_zonal_covariant_increment_,
+        active_xi_con,
+        active_eta_con};
 }
 
 void

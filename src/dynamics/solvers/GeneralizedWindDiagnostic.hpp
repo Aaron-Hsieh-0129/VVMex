@@ -66,6 +66,10 @@ struct GeneralizedWindDiagnosticFields {
     const Core::Field<1>& spacing;
 
     const Core::Field<0>& zonal_covariant_increment;
+
+    // Only w and the horizontal wind column use terrain-adjusted vorticity.
+    const Core::Field<3>& wind_xi_con = xi_con;
+    const Core::Field<3>& wind_eta_con = eta_con;
 };
 
 struct GeneralizedWindDiagnosticOptions {
