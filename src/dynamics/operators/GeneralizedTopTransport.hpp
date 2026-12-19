@@ -43,6 +43,7 @@ struct TopTransportTerms {
 //
 // No allocation, input mutation, launch, communication or synchronization.
 struct GeneralizedTopTransportDeviceView {
+    Core::Geometry::GeometryField2D jacobian_t;
     Core::Geometry::GeometryField2D jacobian_u;
     Core::Geometry::GeometryField2D jacobian_v;
     Core::Geometry::GeometryField2D jacobian_z;
@@ -58,7 +59,7 @@ struct GeneralizedTopTransportDeviceView {
     }
 
     // direction: 0 = q1; 1 = q2.
-    // Four native U/V winds are interpolated to a face of the Z control cell.
+    // Average native mass fluxes so interpolation commutes with divergence.
     template <typename Fields>
     KOKKOS_INLINE_FUNCTION Real
     mass_flux(const Fields& fields, int k, int j, int i, int direction) const noexcept {
@@ -66,15 +67,12 @@ struct GeneralizedTopTransportDeviceView {
 
         for (int jj = j; jj <= j + 1; ++jj) {
             for (int ii = i; ii <= i + 1; ++ii) {
-                sum += direction == 0 ? fields.u1(k, jj, ii) : fields.u2(k, jj, ii);
+                sum += direction == 0 ? jacobian_u(jj, ii) * fields.u1(k, jj, ii)
+                                      : jacobian_v(jj, ii) * fields.u2(k, jj, ii);
             }
         }
 
-        const Real jacobian = direction == 0 ? jacobian_v(j, i + 1) : jacobian_u(j + 1, i);
-
-        // Reconstruct the J-weighted mass flux, including the Takacs
-        // correction, as in CVVM. Do not apply another face Jacobian.
-        return real(0.25) * fields.rho(k) * sum * jacobian;
+        return real(0.25) * fields.rho(k) * sum;
     }
 
     template <typename Fields>
@@ -95,11 +93,11 @@ struct GeneralizedTopTransportDeviceView {
     template <typename Fields>
     KOKKOS_INLINE_FUNCTION Real
     vertical_mass_flux(const Fields& fields, int k, int j, int i) const noexcept {
-        // J cancels from the vertical divergence for this z-independent
-        // horizontal mapping. The supplied mass flux is rho_up*w, not J*rho_up*w.
         return real(0.25) * fields.rho_up(k) *
-               (fields.w(k, j, i) + fields.w(k, j, i + 1) + fields.w(k, j + 1, i) +
-                   fields.w(k, j + 1, i + 1));
+               (jacobian_t(j, i) * fields.w(k, j, i) +
+                   jacobian_t(j, i + 1) * fields.w(k, j, i + 1) +
+                   jacobian_t(j + 1, i) * fields.w(k, j + 1, i) +
+                   jacobian_t(j + 1, i + 1) * fields.w(k, j + 1, i + 1));
     }
 
     template <typename Fields>
@@ -125,7 +123,7 @@ struct GeneralizedTopTransportDeviceView {
                 scalar(fields, top - 2, j, i, planetary),
                 scalar(fields, top - 1, j, i, planetary),
                 scalar(fields, top, j, i, planetary)) *
-            fields.inverse_spacing_mid(top);
+            fields.inverse_spacing_mid(top) / jacobian_z(j, i);
 
         return result;
     }
@@ -150,6 +148,7 @@ make_generalized_top_transport_device_view(const Core::Geometry::HorizontalGeome
     }
 
     GeneralizedTopTransportDeviceView result;
+    result.jacobian_t = geometry.device_view(HorizontalLocation::T).sqrt_g;
     result.jacobian_u = geometry.device_view(HorizontalLocation::U).sqrt_g;
     result.jacobian_v = geometry.device_view(HorizontalLocation::V).sqrt_g;
     result.jacobian_z = geometry.device_view(HorizontalLocation::Z).sqrt_g;
