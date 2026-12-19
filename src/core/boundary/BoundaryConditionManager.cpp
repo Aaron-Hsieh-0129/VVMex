@@ -45,13 +45,24 @@ BoundaryConditionManager::BoundaryConditionManager(const Grid& grid, bool enable
 }
 
 void
-BoundaryConditionManager::apply_horizontal_vorticity_bcs(Field<3>& xi, Field<3>& eta) const {
+BoundaryConditionManager::apply_horizontal_vorticity_bcs(
+    Field<3>& xi, Field<3>& eta, const Field<3>& w) const {
     if (mapped_channel_) {
-        Boundary::HorizontalBoundaryStencils(grid_).fill_contravariant_vorticity_halos(xi, eta);
+        Boundary::HorizontalBoundaryStencils(grid_).fill_contravariant_vorticity_halos(xi, eta, w);
     }
     else {
         apply_horizontal_bcs(xi);
         apply_horizontal_bcs(eta);
+    }
+}
+
+void
+BoundaryConditionManager::apply_zeta_bcs(Field<3>& zeta, const Field<3>& u) const {
+    if (mapped_channel_) {
+        Boundary::HorizontalBoundaryStencils(grid_).fill_free_slip_zeta_halos(zeta, u);
+    }
+    else {
+        apply_horizontal_bcs(zeta);
     }
 }
 
@@ -418,7 +429,11 @@ BoundaryConditionManager::apply_horizontal_bcs(Field<Dim>& field) const {
             if (name == "xi_con" || name == "eta_con") {
                 return; // Pair boundary owns these.
             }
-            if (name == "xi" || name == "xi_con" || name == "zeta" || name == "zeta_con" ||
+            if ((name == "zeta" || name == "zeta_con") &&
+                grid_.geometry().kind() == Geometry::GeometryKind::RegularLatLon) {
+                return; // apply_zeta_bcs needs the tangential wind.
+            }
+            if (name == "xi" || name == "zeta" || name == "zeta_con" ||
                 name == "v" || name == "v_con" || name == "v_mean") {
                 boundary.fill_positive_face_q2_homogeneous_dirichlet_halos(field);
             }

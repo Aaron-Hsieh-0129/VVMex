@@ -1114,6 +1114,14 @@ void VVM_P3_Interface::run(VVM::Core::State &state, const VVM::Real dt) {
         Core::BoundaryConditionManager boundary(grid_, true);
         for (auto* field : m_p3_update_fields) {
             boundary.apply_horizontal_bcs(*field);
+            // Turbulence reads the vertical stencils immediately after P3.
+            const auto& name = field->get_name();
+            if (name == "th" || name == "qv") {
+                boundary.apply_zero_gradient(*field);
+            }
+            else if (name != "T") {
+                boundary.apply_zero_gradient_bottom_zero_top(*field);
+            }
         }
     }
 

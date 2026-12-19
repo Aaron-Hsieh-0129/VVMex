@@ -161,6 +161,14 @@ Initializer::initialize_state() const {
 
     if (restart_reader_) {
         load_restart();
+        if (grid_.geometry().kind() == Geometry::GeometryKind::RegularLatLon &&
+            grid_.horizontal_specification().topology.q2 == HorizontalEdgeTopology::Bounded) {
+            initialize_spatial_wind_boundaries();
+            auto& previous = state_.get_field<3>("W3DNM1");
+            BoundaryConditionManager bc(grid_);
+            bc.apply_horizontal_bcs(previous);
+            bc.apply_dirichlet_zero(previous);
+        }
     }
     else if (!is_rll_idealized(config_)) {
         // RLL idealized initial conditions already contain their analytic perturbations.
@@ -547,11 +555,7 @@ Initializer::initialize_spatial_reference() const {
 }
 
 void
-Initializer::initialize_spatial_wind() const {
-    initialize_geographic_coordinates();
-    // Seed both time levels to avoid extrapolating from a zero streamfunction.
-    Kokkos::deep_copy(state_.get_field<2>("psinm1").get_mutable_device_data(),
-        state_.get_field<2>("psi").get_device_data());
+Initializer::initialize_spatial_wind_boundaries() const {
     BoundaryConditionManager bc(grid_);
     Boundary::HorizontalBoundaryStencils wall(grid_);
     auto& u = state_.get_field<3>("u");
@@ -562,12 +566,24 @@ Initializer::initialize_spatial_wind() const {
     bc.apply_zero_gradient(v);
     bc.apply_horizontal_bcs(w);
     bc.apply_dirichlet_zero(w);
+}
+
+void
+Initializer::initialize_spatial_wind() const {
+    initialize_geographic_coordinates();
+    // Seed both time levels to avoid extrapolating from a zero streamfunction.
+    Kokkos::deep_copy(state_.get_field<2>("psinm1").get_mutable_device_data(),
+        state_.get_field<2>("psi").get_device_data());
+    initialize_spatial_wind_boundaries();
+    BoundaryConditionManager bc(grid_);
+    auto& u = state_.get_field<3>("u");
+    auto& w = state_.get_field<3>("w");
     Kokkos::deep_copy(state_.get_field<3>("W3DNM1").get_mutable_device_data(), w.get_device_data());
     for (const char* name : {"th", "qv", "qc", "qi", "nc", "ni", "qr", "nr", "qm", "bm"}) {
         if (state_.has_field(name)) {
             auto& field = state_.get_field<3>(name);
             bc.apply_horizontal_bcs(field);
-            if (field.get_name() == "th") {
+            if (field.get_name() == "th" || field.get_name() == "qv") {
                 bc.apply_zero_gradient(field);
             }
             else {
@@ -579,7 +595,7 @@ Initializer::initialize_spatial_wind() const {
     initialize_mapped_curl();
     auto& zeta = state_.get_field<3>("zeta");
     halo_exchanger_.exchange_halos(zeta);
-    bc.apply_horizontal_bcs(zeta);
+    bc.apply_zeta_bcs(zeta, u);
     bc.apply_zero_gradient(zeta);
 }
 
@@ -625,7 +641,7 @@ Initializer::initialize_mapped_curl() const {
         });
     halo_exchanger_.exchange_multiple_halos(std::vector<Field<3>*>{&xf, &ef});
     BoundaryConditionManager boundary(grid_);
-    boundary.apply_horizontal_vorticity_bcs(xf, ef);
+    boundary.apply_horizontal_vorticity_bcs(xf, ef, state_.get_field<3>("w"));
     const auto gu = grid_.geometry().device_view(Geometry::HorizontalLocation::U);
     const auto gv = grid_.geometry().device_view(Geometry::HorizontalLocation::V);
     Geometry::transform_staggered_vector<false>(xc,

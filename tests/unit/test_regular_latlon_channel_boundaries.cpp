@@ -14,6 +14,7 @@
 #include <mpi.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -65,7 +66,9 @@ void check_canonical_vorticity_boundaries(const Grid& grid) {
         });
     VVM::Core::BoundaryConditionManager bc(grid, true);
     bc.apply_horizontal_bcs(physical);
-    bc.apply_horizontal_vorticity_bcs(canonical, canonical_eta);
+    Field<3> w("w", {nz, ny, nx});
+    w.set_to_zero();
+    bc.apply_horizontal_vorticity_bcs(canonical, canonical_eta, w);
     Real error = 0;
     Kokkos::parallel_reduce("CheckCanonicalBoundaryRegression",
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx}),
@@ -181,6 +184,65 @@ close_enough(Real actual, Real expected) {
 
     return Kokkos::abs(actual - expected) <=
            real(512.0) * std::numeric_limits<Real>::epsilon() * scale;
+}
+
+void check_spherical_slip(const Grid& grid) {
+    const int h = grid.get_halo_cells();
+    const int nz = grid.get_local_total_points_z(), ny = grid.get_local_total_points_y();
+    const int nx = grid.get_local_total_points_x();
+    const std::array<int, 3> shape{nz, ny, nx};
+    Field<3> u("u", shape), v("v", shape), w("w", shape), zeta("zeta", shape);
+    Field<3> q1("u_con", shape), q2("v_con", shape), xi("xi_con", shape), eta("eta_con", shape);
+    const auto gu = grid.geometry().device_view(HorizontalLocation::U);
+    const auto gz = grid.geometry().device_view(HorizontalLocation::Z);
+    const auto phi = gz.latitude, scale = gu.contravariant_to_physical.a11;
+    const auto radius = gu.contravariant_to_physical.a22;
+    const Real dy = grid.geometry().dq2(), dx = grid.geometry().dq1();
+    auto ud = u.get_mutable_device_data(), vd = v.get_mutable_device_data();
+    auto wd = w.get_mutable_device_data(), zd = zeta.get_mutable_device_data();
+    auto first = q1.get_mutable_device_data(), second = q2.get_mutable_device_data();
+    auto ed = eta.get_mutable_device_data();
+    const bool south = grid.get_local_physical_start_y() == 0;
+    const bool north = grid.get_local_physical_end_y() == grid.get_global_points_y() - 1;
+    xi.set_to_zero();
+    // Rigid rotation at each height, with vertical shear and a zonally varying w.
+    const auto policy = Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx});
+    Kokkos::parallel_for("SphericalSlipSetup", policy, KOKKOS_LAMBDA(int k, int j, int i) {
+        const bool ghost = (south && j < h) || (north && j >= ny - h);
+        const bool face = ghost || (north && j == ny - h - 1);
+        const Real r = radius(j, i), c = scale(j, i) / r;
+        const Real speed = real(10) + k;
+        first(k,j,i) = ghost ? sentinel : speed / r;
+        ud(k,j,i) = ghost ? sentinel : speed * c;
+        vd(k,j,i) = second(k,j,i) = face ? sentinel : real(0);
+        wd(k,j,i) = ghost ? sentinel : real(0.001) * r * dx * i;
+        ed(k,j,i) = ghost ? sentinel : real(0.001) * (real(1) / c - c) / r;
+        zd(k,j,i) = face ? sentinel :
+            real(2) * speed / r * Kokkos::sin(phi(j,i)) * Kokkos::sin(dy) / dy;
+    });
+    HorizontalBoundaryStencils boundary(grid);
+    boundary.fill_contravariant_wind_halos(q1, q2);
+    boundary.fill_free_slip_physical_wind_halos(u, v);
+    boundary.fill_physical_q2_neumann_halos(w);
+    boundary.fill_contravariant_vorticity_halos(xi, eta, w);
+    boundary.fill_free_slip_zeta_halos(zeta, u);
+    Real error = 0;
+    Kokkos::parallel_reduce("CheckSphericalSlip", policy,
+        KOKKOS_LAMBDA(int k, int j, int i, Real& maximum) {
+            if (i < h || i >= nx - h) return;
+            const Real r = radius(j,i), c = scale(j,i) / r;
+            const Real speed = real(10) + k;
+            const Real curl = real(2) * speed * Kokkos::sin(phi(j,i)) * Kokkos::sin(dy) / dy;
+            Real diff = Kokkos::abs(zd(k,j,i) * r - curl);
+            diff = Kokkos::max(diff, Kokkos::abs(first(k,j,i) * r - speed));
+            diff = Kokkos::max(diff, Kokkos::abs(ud(k,j,i) / c - speed));
+            diff = Kokkos::max(diff, Kokkos::abs(vd(k,j,i)) + Kokkos::abs(second(k,j,i)));
+            diff = Kokkos::max(diff, Kokkos::abs(ed(k,j,i) * r * real(1000) - (real(1) / c - c)));
+            if (diff > maximum) maximum = diff;
+        }, Kokkos::Max<Real>(error));
+    if (error > real(4096) * std::numeric_limits<Real>::epsilon() / dy) {
+        fatal("Spherical free-slip reflection failed for a vertically sheared rigid rotation.");
+    }
 }
 
 template <std::size_t Dim>
@@ -394,7 +456,10 @@ positive_face_q2_dirichlet_halos(const Grid& grid, const Field<Dim>& field) {
 }
 
 bool
-free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3>& v) {
+free_slip_physical_wind_halos(const Grid& grid,
+    const Field<3>& u,
+    const Field<3>& v,
+    const Field<3>& zeta) {
 
     const int h = grid.get_halo_cells();
     const bool owns_south = grid.get_local_physical_start_y() == 0;
@@ -415,6 +480,16 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
 
     const auto h1 = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), h1_device);
 
+    const auto curl = zeta.get_host_data();
+    const auto jac = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
+        grid.geometry().device_view(VVM::Core::Geometry::HorizontalLocation::Z).sqrt_g.one_dimensional);
+    const Real dy = grid.geometry().dq2();
+    const auto wall_curl_matches = [&](int k, int j, int i) {
+        const Real expected =
+            (h1(j) * u_data(k, j, i) - h1(j + 1) * u_data(k, j + 1, i)) / (jac(j) * dy);
+        return std::abs(curl(k, j, i) - expected) <= real(512) * std::numeric_limits<Real>::epsilon();
+    };
+
     if (owns_south) {
         const int wall_j = h - 1;
 
@@ -422,7 +497,7 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
 
             for (int i = h; i < nx - h; ++i) {
 
-                if (v_data(k, wall_j, i) != real(0.0)) {
+                if (v_data(k, wall_j, i) != real(0.0) || !wall_curl_matches(k, wall_j, i)) {
                     return false;
                 }
 
@@ -432,8 +507,8 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
 
                     const int interior_j = h + distance;
 
-                    if (!close_enough(h1(exterior_j) * u_data(k, exterior_j, i),
-                            h1(interior_j) * u_data(k, interior_j, i))) {
+                    if (!close_enough(h1(interior_j) * u_data(k, exterior_j, i),
+                            h1(exterior_j) * u_data(k, interior_j, i))) {
                         return false;
                     }
 
@@ -453,7 +528,7 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
 
             for (int i = h; i < nx - h; ++i) {
 
-                if (v_data(k, wall_j, i) != real(0.0)) {
+                if (v_data(k, wall_j, i) != real(0.0) || !wall_curl_matches(k, wall_j, i)) {
                     return false;
                 }
 
@@ -463,8 +538,8 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
 
                     const int interior_j = wall_j - distance;
 
-                    if (!close_enough(h1(exterior_j) * u_data(k, exterior_j, i),
-                            h1(interior_j) * u_data(k, interior_j, i))) {
+                    if (!close_enough(h1(interior_j) * u_data(k, exterior_j, i),
+                            h1(exterior_j) * u_data(k, interior_j, i))) {
                         return false;
                     }
                 }
@@ -913,6 +988,7 @@ struct DiagnosticState {
         switch (boundary_policy) {
         case HorizontalDiagnosticBoundaryPolicy::FreeSlipBoundedQ2:
             boundary.fill_regular_lat_lon_free_slip_physical_wind_halos(u, v);
+            boundary.fill_free_slip_zeta_halos(zeta, u);
             break;
 
         case HorizontalDiagnosticBoundaryPolicy::CvvmMode2Reference:
@@ -955,10 +1031,9 @@ struct DiagnosticState {
             {"psi_previous", positive_face_q2_dirichlet_halos(grid, psi_previous)},
             {"chi", centered_q2_neumann_halos(grid, chi)},
             {"chi_previous", centered_q2_neumann_halos(grid, chi_previous)},
-            {"zeta", positive_face_q2_dirichlet_halos(grid, zeta)},
             {"w", centered_q2_neumann_halos(grid, w)},
             {"w_previous", centered_q2_neumann_halos(grid, w_previous)},
-            {"physical_wind", free_slip_physical_wind_halos(grid, u, v)}
+            {"physical_wind", free_slip_physical_wind_halos(grid, u, v, zeta)}
         };
         bool valid = true;
         for (const auto& check : checks) {
@@ -1002,7 +1077,10 @@ struct DiagnosticState {
                 // Re-evaluating the trigonometric fixture under host compiler
                 // optimization can round differently from prepare_step().
                 const auto index = (std::size_t(top) * ny + j) * nx + i;
-                valid = valid && zeta_data(top, j, i) == initial_zeta[index];
+                if (j != ny - h - 1 ||
+                    grid.get_local_physical_end_y() != grid.get_global_points_y() - 1) {
+                    valid = valid && zeta_data(top, j, i) == initial_zeta[index];
+                }
 
                 valid =
                     valid && w_data(bottom, j, i) == real(0.0) && w_data(top, j, i) == real(0.0);
@@ -1257,6 +1335,7 @@ main(int argc, char** argv) {
 
             Grid grid(config);
             check_canonical_vorticity_boundaries(grid);
+            check_spherical_slip(grid);
 
 #if defined(ENABLE_NCCL)
             ncclUniqueId id;

@@ -428,22 +428,12 @@ main(int argc, char** argv) {
         require(mass_v(h, h - 1, h) == real(0.0) && mass_v(h, ny - h - 1, h) == real(0.0),
             "no normal canonical scalar wall flux");
 
-        // The bounded-q2 q1 halo must preserve the historical physical
-        // zero-gradient wall condition even though storage is now canonical.
-        const auto h1_at_u_device = grid.geometry()
-                                        .device_view(Core::Geometry::HorizontalLocation::U)
-                                        .contravariant_to_physical.a11.one_dimensional;
-
-        const auto h1_at_u =
-            Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), h1_at_u_device);
-
-        const Real expected_south_q1_halo = mass_u(h, h, h + 1) * h1_at_u(h) / h1_at_u(h - 1);
-
-        const Real boundary_tolerance = real(64.0) * std::numeric_limits<Real>::epsilon() *
-                                        std::max(real(1.0), std::abs(expected_south_q1_halo));
-
-        require(std::abs(mass_u(h, h - 1, h + 1) - expected_south_q1_halo) <= boundary_tolerance,
-            "canonical q1 mass-flux halo preserves physical wall condition");
+        // Reference density depends only on height, so rho*u^1 is even at both walls.
+        for (int d = 0; d < h; ++d) {
+            require(mass_u(h, h - 1 - d, h + 1) == mass_u(h, h + d, h + 1) &&
+                        mass_u(h, ny - h + d, h + 1) == mass_u(h, ny - h - 1 - d, h + 1),
+                "canonical q1 mass flux follows the free-slip wind");
+        }
 
         // --------------------------------------------------------------------
         // Moist buoyancy

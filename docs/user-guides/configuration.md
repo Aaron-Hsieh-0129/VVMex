@@ -903,6 +903,13 @@ of the source and sets the potential's area-weighted mean to zero. In a
 free-slip latitude channel, it preserves the prescribed streamfunction
 wall values and includes their contribution in the right-hand side.
 
+At a bounded latitude on a regular latitude–longitude grid, the normal
+wind vanishes and the tangential shear is zero. With physical eastward
+wind $u$ and $h_\lambda = a\cos\phi$, the model reflects
+$u^\lambda = u/h_\lambda$ evenly across the wall. It diagnoses wall
+vorticity from the curl of the final wind using $u_\lambda = h_\lambda u$.
+Wall vorticity can therefore be nonzero even for a constant wall streamfunction.
+
 PCG checks the relative L2 residual of each Jacobian-weighted system against
 `pcg_relative_tolerance`. It recomputes the residual before accepting a
 solution. If the iteration limit is reached, the error identifies the

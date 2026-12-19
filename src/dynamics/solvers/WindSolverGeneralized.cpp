@@ -91,7 +91,7 @@ adapt_terrain(Core::State& state,
         });
     halo.exchange_multiple_halos(std::vector<Core::Field<3>*>{&canonical_xi, &canonical_eta});
     if (boundary) {
-        boundary->fill_contravariant_vorticity_halos(canonical_xi, canonical_eta);
+        boundary->fill_contravariant_vorticity_halos(canonical_xi, canonical_eta, wf);
     }
     using Core::Geometry::HorizontalLocation;
     const auto gu = grid.geometry().device_view(HorizontalLocation::U);
@@ -371,14 +371,15 @@ WindSolver::commit_generalized_recovered_wind(const GeneralizedWindDiagnosticFie
     const int bottom = h - 1;
     const int top = nz - h - 1;
 
-    // Refresh covariant scratch halos before native-face mixed terms are
-    // interpolated. The column recovery only writes physical columns.
-    halo_exchanger_.exchange_multiple_halos(
-        std::vector<Core::Field<3>*>{&fields.covariant_q1_wind, &fields.covariant_q2_wind});
-    if (bounded_q2_stencils_) {
-        bounded_q2_stencils_->fill_centered_q2_neumann_halos(fields.covariant_q1_wind);
-        // Normal contravariant velocity is constrained after raising.
-        bounded_q2_stencils_->fill_centered_q2_neumann_halos(fields.covariant_q2_wind);
+    // Only mixed metric terms interpolate neighboring covariant components.
+    // On RLL the wall is applied to u^1 after raising, with u_1 = g11 * u^1.
+    if (mapped_reconstruction_.data()) {
+        halo_exchanger_.exchange_multiple_halos(
+            std::vector<Core::Field<3>*>{&fields.covariant_q1_wind, &fields.covariant_q2_wind});
+        if (bounded_q2_stencils_) {
+            bounded_q2_stencils_->fill_centered_q2_neumann_halos(fields.covariant_q1_wind);
+            bounded_q2_stencils_->fill_centered_q2_neumann_halos(fields.covariant_q2_wind);
+        }
     }
     Operators::raise_staggered_wind(fields.covariant_q1_wind.get_device_data(),
         fields.covariant_q2_wind.get_device_data(),
@@ -486,6 +487,12 @@ WindSolver::finalize_generalized_wind(
     // Exchanging the exported physical shadows also supplies the outermost
     // allocation edges where the local cross-component average is clamped.
     halo_exchanger_.exchange_multiple_halos(std::vector<Core::Field<3>*>{&u_field, &v_field});
+    if (bounded_q2_stencils_ &&
+        grid_.geometry().kind() == Core::Geometry::GeometryKind::RegularLatLon) {
+        bounded_q2_stencils_->fill_free_slip_zeta_halos(state_.get_field<3>("zeta"), u_field);
+        bounded_q2_stencils_->fill_rll_eta_halos(state_.get_field<3>("eta_con"),
+            state_.get_field<3>("w"), &state_.get_field<3>("eta"));
+    }
     if (terrain) {
         adapt_terrain(state_,
             grid_,
@@ -581,8 +588,6 @@ WindSolver::recover_generalized_horizontal_wind(const bool initial,
     // Produce recovered covariant horizontal wind.
     execute_generalized_wind_diagnostic(initial, fields, workspace, options);
 
-    snapshot_generalized_top_vertical_vorticity();
-
     if (!horizontal_wind_constraint_) {
         throw std::logic_error("Generalized wind recovery requires an initialized "
                                "topology constraint.");
@@ -617,6 +622,7 @@ WindSolver::recover_generalized_horizontal_wind(const bool initial,
             fraction);
         finalize_generalized_wind(state_.get_field<3>("u"), state_.get_field<3>("v"), terrain);
     }
+    snapshot_generalized_top_vertical_vorticity();
 }
 
 } // namespace VVM::Dynamics

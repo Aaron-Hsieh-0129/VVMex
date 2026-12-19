@@ -62,7 +62,7 @@ def main():
         variables[name] = {"tendency_terms": {"advection": variables["xi"]["tendency_terms"]["advection"]}}
     config["dynamics"]["solver"].update(WRXMU=2 / (2 * np.pi / NX)**2, predict_top_angular_momentum=True)
     config["output"].update(precision="float64", restart_capable=True, output_initial_step=True,
-                            fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM R_eta".split())
+                            fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM RKH R_eta R_zeta".split())
 
     def run(tag, supplied, steps, restart=None):
         fields["3d"] = ["th", "qv", "u", "v", "w", "qc", "qi", *supplied]
@@ -98,16 +98,31 @@ def main():
     # The checkpoint supplies both number fields, even with neither in the spatial list.
     files = run("both", ["nc", "ni"], 1)
     resumed = run("restart", [], 1, files[0])
+    geometry = config["grid"]["horizontal"]["geometry"]
+    south, north = np.deg2rad(geometry["latitude_bounds_deg"])
+    dy = (north - south) / NY
+    # Discrete curl for a mirrored angular velocity at the north Z face.
+    factor = 2 * np.sin(north) * np.sin(dy) / (
+        dy * geometry["earth_radius_m"] * np.cos(north - dy / 2))
     for initial in (files[0], resumed[0]):
         with h5py.File(initial) as f:
             np.testing.assert_array_equal(f["Step0/nc"][:], 123456.)
             np.testing.assert_array_equal(f["Step0/ni"][:], 12345.)
+            np.testing.assert_allclose(f["Step0/zeta"][:, -1], factor * f["Step0/u"][:, -1],
+                                       rtol=1.e-10, atol=1.e-13)
     with h5py.File(files[1]) as whole, h5py.File(resumed[1]) as restart:
         a, b = whole["Step0"], restart["Step0"]
         np.testing.assert_array_equal(a["xi"][:, -1, :], 0.)
         np.testing.assert_array_equal(a["restart/xi_con"][:, -1, :], 0.)
         np.testing.assert_array_equal(a["R_eta"][-1], 0.)
-        for name in "u v w th xi eta zeta nc ni qi RKM R_eta".split():
+        np.testing.assert_array_equal(a["v"][:, -1], 0.)
+        np.testing.assert_allclose(a["R_zeta"][:, -1], 0., atol=1.e-13)
+        np.testing.assert_allclose(a["zeta"][:, -1], factor * a["u"][:, -1],
+                                   rtol=1.e-10, atol=1.e-13)
+        # In this stable cloud-top fixture stale theta halos trigger spurious mixing.
+        for name in ("RKM", "RKH"):
+            np.testing.assert_array_equal(a[name][-1], config["physics"]["turbulence"]["minimum_diffusivity_m2_s"])
+        for name in "u v w th xi eta zeta nc ni qi RKM RKH R_eta R_zeta".split():
             assert np.isfinite(a[name][:]).all(), name
             np.testing.assert_allclose(b[name][:], a[name][:], rtol=1.e-10, atol=1.e-13, err_msg=name)
     print(f"PASS RLL spatial P3 initialization and restart, ranks={args.ranks}")

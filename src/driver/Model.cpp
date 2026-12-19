@@ -252,7 +252,7 @@ Model::init() {
     }
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
         bc_manager_.apply_horizontal_vorticity_bcs(state_.get_field<3>("xi_con"),
-            state_.get_field<3>("eta_con"));
+            state_.get_field<3>("eta_con"), state_.get_field<3>("w"));
         bc_manager_.apply_vorticity_bc(state_.get_field<3>("xi_con"));
         bc_manager_.apply_vorticity_bc(state_.get_field<3>("eta_con"));
         dycore_->sync_physical_horizontal_vorticity_from_contravariant();
@@ -292,7 +292,7 @@ Model::apply_physical_vorticity_boundaries() {
     for (const auto& target : dynamics_boundary_targets_) {
         if (target.name == "zeta") {
             if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
-                bc_manager_.apply_horizontal_bcs(*target.field);
+                bc_manager_.apply_zeta_bcs(*target.field, state_.get_field<3>("u"));
             }
             // Top zeta is the streamfunction RHS on the highest wind level.
             bc_manager_.apply_zero_gradient(*target.field);

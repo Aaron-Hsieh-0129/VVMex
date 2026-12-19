@@ -380,7 +380,7 @@ DynamicalCore::finish_physical_vorticity_update() {
     auto& xf = xi_con_ref_.get(state_, "xi_con");
     auto& ef = eta_con_ref_.get(state_, "eta_con");
     halo_exchanger_.exchange_multiple_halos(std::vector<Core::Field<3>*>{&xf, &ef});
-    bc_manager_.apply_horizontal_vorticity_bcs(xf, ef);
+    bc_manager_.apply_horizontal_vorticity_bcs(xf, ef, w_ref_.get(state_, "w"));
     bc_manager_.apply_vorticity_bc(xf);
     bc_manager_.apply_vorticity_bc(ef);
     if (grid_.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Bounded) {
@@ -1003,11 +1003,16 @@ DynamicalCore::update_vorticity(VVM::Real dt) {
         }
 
         halo_exchanger_.exchange_halos(*var.field);
-        bc_manager_.apply_horizontal_bcs(*var.field);
+        if (var.name == "zeta") {
+            bc_manager_.apply_zeta_bcs(*var.field, u_ref_.get(state_, "u"));
+        }
+        else {
+            bc_manager_.apply_horizontal_bcs(*var.field);
+        }
     }
 
     bc_manager_.apply_horizontal_vorticity_bcs(xi_con_ref_.get(state_, "xi_con"),
-        eta_con_ref_.get(state_, "eta_con"));
+        eta_con_ref_.get(state_, "eta_con"), w_ref_.get(state_, "w"));
 
     // Vertical vorticity boundary conditions now apply directly to the
     // canonical horizontal prognostic components.
@@ -1029,8 +1034,11 @@ DynamicalCore::update_vorticity(VVM::Real dt) {
             const auto zeta = zeta_ref_.get(state_, "zeta").get_mutable_device_data();
             const auto dz = params_.dz_up.get_device_data();
             const int k = nz - h - 2;
+            const bool north = grid_.horizontal_specification().topology.q2 ==
+                                   Core::HorizontalEdgeTopology::Bounded &&
+                               grid_.get_local_physical_end_y() == grid_.get_global_points_y() - 1;
             Kokkos::parallel_for("DiagnoseSubtopZeta",
-                Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
+                Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h - int(north), nx - h}),
                 KOKKOS_LAMBDA(int j, int i) {
                     const auto omega2 = [&](int l, int y, int x) { return -eta(l, y, x); };
                     zeta(k, j, i) = zeta(k + 1, j, i) + dz(k) *

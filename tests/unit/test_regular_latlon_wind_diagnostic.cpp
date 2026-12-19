@@ -257,7 +257,10 @@ positive_face_q2_dirichlet_halos(const Grid& grid, const Field<Dim>& field) {
 }
 
 bool
-free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3>& v) {
+free_slip_physical_wind_halos(const Grid& grid,
+    const Field<3>& u,
+    const Field<3>& v,
+    const Field<3>& zeta) {
     const int h = grid.get_halo_cells();
     const bool south = grid.get_local_physical_start_y() == 0;
     const bool north = grid.get_local_physical_end_y() == grid.get_global_points_y() - 1;
@@ -271,9 +274,19 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
             .device_view(VVM::Core::Geometry::HorizontalLocation::U)
             .contravariant_to_physical.a11.one_dimensional);
 
+    const auto curl = zeta.get_host_data();
+    const auto jac = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(),
+        grid.geometry().device_view(VVM::Core::Geometry::HorizontalLocation::Z).sqrt_g.one_dimensional);
+    const Real dy = grid.geometry().dq2();
+    const auto wall_curl_matches = [&](int k, int j, int i) {
+        const Real expected =
+            (h1(j) * u_data(k, j, i) - h1(j + 1) * u_data(k, j + 1, i)) / (jac(j) * dy);
+        return std::abs(curl(k, j, i) - expected) <= real(512) * std::numeric_limits<Real>::epsilon();
+    };
+
     const auto physical_u_equal = [&](int k, int exterior_j, int interior_j, int i) {
-        const Real actual = h1(exterior_j) * u_data(k, exterior_j, i);
-        const Real expected = h1(interior_j) * u_data(k, interior_j, i);
+        const Real actual = h1(interior_j) * u_data(k, exterior_j, i);
+        const Real expected = h1(exterior_j) * u_data(k, interior_j, i);
         const Real scale =
             std::max(real(1.0), std::max(Kokkos::abs(actual), Kokkos::abs(expected)));
         return Kokkos::abs(actual - expected) <=
@@ -284,7 +297,7 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
         for (int i = h; i < nx - h; ++i) {
             if (south) {
                 const int wall_j = h - 1;
-                if (v_data(k, wall_j, i) != real(0.0)) {
+                if (v_data(k, wall_j, i) != real(0.0) || !wall_curl_matches(k, wall_j, i)) {
                     return false;
                 }
                 for (int distance = 0; distance < h; ++distance) {
@@ -300,7 +313,7 @@ free_slip_physical_wind_halos(const Grid& grid, const Field<3>& u, const Field<3
             }
             if (north) {
                 const int wall_j = ny - h - 1;
-                if (v_data(k, wall_j, i) != real(0.0)) {
+                if (v_data(k, wall_j, i) != real(0.0) || !wall_curl_matches(k, wall_j, i)) {
                     return false;
                 }
                 for (int distance = 0; distance < h; ++distance) {
@@ -785,6 +798,7 @@ struct DiagnosticState {
         switch (boundary_policy) {
         case HorizontalDiagnosticBoundaryPolicy::FreeSlipBoundedQ2:
             boundary.fill_regular_lat_lon_free_slip_physical_wind_halos(u, v);
+            boundary.fill_free_slip_zeta_halos(zeta, u);
             break;
 
         case HorizontalDiagnosticBoundaryPolicy::CvvmMode2Reference:
@@ -827,10 +841,9 @@ struct DiagnosticState {
             {"psi_previous", positive_face_q2_dirichlet_halos(grid, psi_previous)},
             {"chi", centered_q2_neumann_halos(grid, chi)},
             {"chi_previous", centered_q2_neumann_halos(grid, chi_previous)},
-            {"zeta", positive_face_q2_dirichlet_halos(grid, zeta)},
             {"w", centered_q2_neumann_halos(grid, w)},
             {"w_previous", centered_q2_neumann_halos(grid, w_previous)},
-            {"physical_wind", free_slip_physical_wind_halos(grid, u, v)}
+            {"physical_wind", free_slip_physical_wind_halos(grid, u, v, zeta)}
         };
         bool valid = true;
         for (const auto& check : checks) {
@@ -865,7 +878,10 @@ struct DiagnosticState {
                 // Re-evaluating the trigonometric fixture under host compiler
                 // optimization can round differently from prepare_step().
                 const auto index = (std::size_t(top) * ny + j) * nx + i;
-                valid = valid && zeta_data(top, j, i) == initial_zeta[index];
+                if (j != ny - h - 1 ||
+                    grid.get_local_physical_end_y() != grid.get_global_points_y() - 1) {
+                    valid = valid && zeta_data(top, j, i) == initial_zeta[index];
+                }
 
                 valid =
                     valid && w_data(bottom, j, i) == real(0.0) && w_data(top, j, i) == real(0.0);
@@ -1079,12 +1095,23 @@ run_case(const Grid& grid, HaloExchanger& halo, bool stretched) {
         sources.eta_con};
     GeneralizedWindDiagnostic::diagnose(grid, halo, replayed_vertical, replayed_horizontal,
         separated, replayed.workspace(), options);
+    replayed.commit_regular_latlon_physical_wind(grid, halo, boundary, options.boundary_policy);
     const auto zz = replayed.zeta.get_host_data();
+    const auto original = direct.zeta.get_host_data();
+    const bool north = grid.get_local_physical_end_y() == grid.get_global_points_y() - 1;
     const int h = grid.get_halo_cells();
     const int top = grid.get_local_total_points_z() - h - 1;
     for (int j = h; j < grid.get_local_total_points_y() - h; ++j) {
         for (int i = h; i < grid.get_local_total_points_x() - h; ++i) {
-            failures += zz(h, j, i) != zz(top, j, i);
+            if (north && j == grid.get_local_total_points_y() - h - 1) {
+                // The wall depends on the recovered wind alone.
+                for (int k = h; k <= top; ++k) {
+                    failures += zz(k, j, i) != original(k, j, i);
+                }
+            }
+            else {
+                failures += zz(h, j, i) != zz(top, j, i);
+            }
         }
     }
     failures += snapshot(direct.w) != snapshot(replayed.w);

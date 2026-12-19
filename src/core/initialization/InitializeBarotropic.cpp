@@ -170,9 +170,9 @@ Initializer::initialize_barotropic_jet() const {
     }
     else {
         Boundary::HorizontalBoundaryStencils boundary(grid_);
-        boundary.fill_positive_face_q2_homogeneous_dirichlet_halos(state_.get_field<3>("zeta"));
         boundary.fill_regular_lat_lon_free_slip_physical_wind_halos(state_.get_field<3>("u"),
             state_.get_field<3>("v"));
+        boundary.fill_free_slip_zeta_halos(state_.get_field<3>("zeta"), state_.get_field<3>("u"));
     }
 }
 } // namespace VVM::Core

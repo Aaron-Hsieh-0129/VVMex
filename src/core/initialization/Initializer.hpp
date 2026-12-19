@@ -49,6 +49,7 @@ public:
 
     void initialize_spatial_reference() const;
     void initialize_spatial_wind() const;
+    void initialize_spatial_wind_boundaries() const;
     void initialize_mapped_curl() const;
 
 private:
