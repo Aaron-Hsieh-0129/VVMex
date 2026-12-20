@@ -152,7 +152,17 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
         throw std::runtime_error(
             "RLL radiation and sponge require a profile-backed moist mountain atmosphere.");
     }
-    if (config.get_value<bool>("dynamics.forcings.sponge_layer.enable", false)) {
+    const auto velocity = vertical_velocity_profile(config);
+    if (velocity == VerticalVelocityProfile::ImplicitW && !spatial) {
+        throw std::runtime_error("Implicit w sponge requires a spatial RLL atmosphere.");
+    }
+    if (velocity == VerticalVelocityProfile::ImplicitMomentum) {
+        const double nub = config.get_value<double>("dynamics.forcings.sponge_layer.nub", 0.6);
+        if (!(nub >= 0. && nub < 1.)) {
+            throw std::runtime_error("Implicit momentum sponge requires 0 <= nub < 1.");
+        }
+    }
+    else if (config.get_value<bool>("dynamics.forcings.sponge_layer.enable", false)) {
         const double base =
             config.get_value<double>("dynamics.forcings.sponge_layer.sponge_layer_base", -1.);
         const double timescale =

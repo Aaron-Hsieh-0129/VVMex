@@ -1,6 +1,7 @@
 // Turbulence scheme for Shuts & Grey (1994)
 
 #include "TurbulenceProcess.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include "UnitHorizontalDiffusionRate.hpp"
 #include "core/boundary/HorizontalBoundaryStencils.hpp"
 #include "core/geometry/GeometryKind.hpp"
@@ -230,6 +231,7 @@ TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
       masks_(grid.get_local_total_points_z(),
           grid.get_local_total_points_y(),
           grid.get_local_total_points_x()) {
+    implicit_momentum_sponge_ = Core::uses_implicit_momentum_sponge(config_);
     critmn_ = config_.get_value<Real>("physics.turbulence.minimum_diffusivity_m2_s", real(1.0));
     if (!std::isfinite(critmn_) || critmn_ < real(0.0)) {
         throw std::invalid_argument(
@@ -1303,6 +1305,7 @@ TurbulenceProcess::calculate_generalized_zeta_tendency(Core::State& state,
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({{h, h}}, {{ny - h, nx - h}}),
         Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
+    const bool implicit_vertical = implicit_momentum_sponge_;
     Kokkos::parallel_for("Generalized_Turbulence_Zeta",
         policy,
         KOKKOS_LAMBDA(const int j, const int i) {
@@ -1334,7 +1337,7 @@ TurbulenceProcess::calculate_generalized_zeta_tendency(Core::State& state,
                                        flex_height_coef_mid(NK2) * km_vertical *
                                        (zeta(NK2, j, i) - zeta(NK1, j, i)) * rdz2 / rhobar(NK2);
 
-            tend(j, i) = horizontal + vertical;
+            tend(j, i) = implicit_vertical ? horizontal : horizontal + vertical;
         });
 }
 
@@ -1370,6 +1373,7 @@ TurbulenceProcess::calculate_generalized_xi_tendency(Core::State& state,
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({{h, h, h}}, {{nz - h - 1, ny - h, nx - h}}),
         Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
+    const bool implicit_vertical = implicit_momentum_sponge_;
     Kokkos::parallel_for("Generalized_Compute_Diff_Tendency_xi",
         policy,
         KOKKOS_LAMBDA(const int k, const int j, const int i) {
@@ -1406,7 +1410,7 @@ TurbulenceProcess::calculate_generalized_xi_tendency(Core::State& state,
                         (xi(k, j, i) - xi(k - 1, j, i)) * masks.val(k, j, i, VW2)) *
                 rdz2 / rhobar_up(k);
 
-            tend(k, j, i) = horizontal + vertical;
+            tend(k, j, i) = implicit_vertical ? horizontal : horizontal + vertical;
         });
 }
 
@@ -1442,6 +1446,7 @@ TurbulenceProcess::calculate_generalized_eta_tendency(Core::State& state,
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({{h, h, h}}, {{nz - h - 1, ny - h, nx - h}}),
         Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
+    const bool implicit_vertical = implicit_momentum_sponge_;
     Kokkos::parallel_for("Generalized_Compute_Diff_Tendency_eta",
         policy,
         KOKKOS_LAMBDA(const int k, const int j, const int i) {
@@ -1478,7 +1483,7 @@ TurbulenceProcess::calculate_generalized_eta_tendency(Core::State& state,
                         (eta(k, j, i) - eta(k - 1, j, i)) * masks.val(k, j, i, UW2)) *
                 rdz2 / rhobar_up(k);
 
-            tend(k, j, i) = horizontal + vertical;
+            tend(k, j, i) = implicit_vertical ? horizontal : horizontal + vertical;
         });
 }
 

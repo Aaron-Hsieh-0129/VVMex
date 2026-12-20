@@ -1,10 +1,13 @@
 #ifndef VVM_PHYSICS_SPONGE_LAYER_HPP
 #define VVM_PHYSICS_SPONGE_LAYER_HPP
 
+#include <memory>
 #include <vector>
 #include <string>
 #include <Kokkos_Core.hpp>
 
+#include "ImplicitMomentumSponge.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include "core/state/State.hpp"
 #include "core/grid/Grid.hpp"
 #include "core/Parameters.hpp"
@@ -29,6 +32,13 @@ public:
         Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency);
 
     void initialize(Core::State& state);
+
+    bool uses_implicit_momentum() const { return momentum_ != nullptr; }
+    void apply_implicit_momentum(DynamicalCore& core, const Core::BoundaryConditionManager& bc, Real dt) {
+        if (momentum_) {
+            momentum_->apply(core, bc, dt);
+        }
+    }
 
     const std::vector<std::string>&
     get_thermodynamics_vars() const {
@@ -59,6 +69,9 @@ private:
     bool damp_horizontal_vort_ = false;
     bool damp_top_zeta_ = false;
     bool preserve_zonal_mean_eta_ = false;
+    Core::VerticalVelocityProfile velocity_profile_;
+    std::unique_ptr<ImplicitMomentumSponge> momentum_;
+    VVM::Real theta_mean_update_ = real(0.);
     Kokkos::View<double*> eta_row_sums_;
 
     Core::FieldRef<1> CGR_thermo_ref_;

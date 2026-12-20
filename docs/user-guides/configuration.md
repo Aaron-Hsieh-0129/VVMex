@@ -955,14 +955,28 @@ continuing a run that used that profile. Both time settings are in
 | --- | --- | --- | --- |
 | `enable` | bool | `false` | Enable the upper sponge. |
 | `profile` | string | `"linear"` | Select `"linear"` or `"exponential"`. |
+| `vertical_velocity_profile` | string | `"none"` | Select `explicit_w`, `implicit_w`, `sin_squared`, or `implicit_momentum` for additional damping. |
+| `theta_mean_timescale_s` | real | omitted | With `damp_thermo` enabled, relax only potential temperature toward a local running mean. Supply a positive averaging time in seconds. The restart stores the mean. |
 | `damp_thermo` | bool | `true` | Relax `th` and `qv` toward their background profiles and damp active P3 scalars toward zero at `z_mid`. |
 | `damp_vort` | bool | `true` | Enable drag on top-boundary `zeta` and predicted top angular momentum. Also sets the default for `damp_horizontal_vort`. RLL uses the background-relative top vorticity when available. |
 | `damp_horizontal_vort` | bool | value of `damp_vort` | Relax `xi` and `eta` on interior `z_up` faces in the sponge layer. Both default to relaxation toward zero. |
 | `preserve_zonal_mean_eta` | bool | `false` | When horizontal damping is active, relax `eta` toward its global longitude mean at each latitude and height. The `xi` tendency is unchanged. |
-| `sponge_layer_base` | real | `-1` | Set explicitly when enabled, in meters at or above the lower boundary and strictly below the physical lid. |
+| `sponge_layer_base` | real | `-1` | Set explicitly in meters at or above the lower boundary and strictly below the physical lid. Omit for `implicit_momentum`. |
 | `base_timescale_s` | real | `1800` | Positive finite relaxation time at the base for the exponential profile only. |
 | `inv_CRAD` | real | `60` | Positive finite relaxation time at the top. The model takes its reciprocal to compute the rate. |
 | `top_angular_momentum_reference_m2_s` | real | omitted | Finite reference for the area-mean relative axial angular momentum at the top, in m²/s. Applies when top angular momentum prediction and `damp_vort` are enabled. |
+
+For `implicit_w`, `explicit_w` and `sin_squared`, select `profile = "exponential"`
+and disable both vorticity drags. The first option incorporates damping into
+the vertical wind solve for a spatial RLL atmosphere. The other two use a
+vorticity tendency derived from vertical velocity. For `sin_squared`, also set
+a positive `vertical_velocity_rate_s_inv`.
+
+The experimental `implicit_momentum` option also moves vertical momentum
+diffusion and surface stress into a column solve and repeats wind recovery.
+It requires RLL, turbulence and predicted top angular momentum. Disable
+thermal and vorticity damping. Set the fractional base with `nub` (default
+`0.6`). Both `horizontal_cfl_limit` and `vertical_cfl_limit` default to `false`.
 
 To damp horizontal vorticity while leaving top `zeta` and angular momentum
 free of sponge drag, set `damp_vort` to `false` and `damp_horizontal_vort`

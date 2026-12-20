@@ -609,7 +609,7 @@ Model::run_step(VVM::Real dt) {
         }
     }
 
-    if (enable_surface_process_) {
+    if (enable_surface_process_ && !(sponge_layer_ && sponge_layer_->uses_implicit_momentum())) {
         VVM::Utils::Timer timer("surface");
         for (const auto& target : surface_dynamics_targets_) {
             if (!turbulence_) {
@@ -687,6 +687,10 @@ Model::run_step(VVM::Real dt) {
                 area_mean_nudging_->apply_uvtopmn(state_, dt);
             }
             dycore_->compute_wind_fields();
+        }
+        if (sponge_layer_ && sponge_layer_->uses_implicit_momentum()) {
+            VVM::Utils::Timer timer("implicit_momentum_sponge");
+            sponge_layer_->apply_implicit_momentum(*dycore_, bc_manager_, dt);
         }
         report(Stage::AfterWind);
     }

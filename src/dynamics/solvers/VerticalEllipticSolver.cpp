@@ -54,6 +54,7 @@ struct BuildGeneralizedVerticalLineFactorsFunctor {
     Core::Field<1>::ViewType rho_up;
     Core::Field<1>::ViewType flex_mid;
     Core::Field<1>::ViewType flex_up;
+    Core::Field<1>::ViewType inverse_horizontal_scale;
 
     Kokkos::View<Real**> lower;
     Kokkos::View<Real**> pivot;
@@ -75,9 +76,19 @@ struct BuildGeneralizedVerticalLineFactorsFunctor {
 
         for (int k = halo; k <= last; ++k) {
 
-            const auto row =
+            auto row =
                 operation
                     .calculate_row_at_t(rho, rho_up, flex_mid, flex_up, inverse_dz, shift, k, j, i);
+
+            // Divide (1 + dt*gamma) Lh w + Lz w = rhs by the horizontal
+            // factor. The neighbor sweep and its relaxation shift stay unchanged.
+            if (inverse_horizontal_scale.data()) {
+                const Real scale = inverse_horizontal_scale(k);
+                row.lower *= scale;
+                row.upper *= scale;
+                row.diagonal = (shift + row.east + row.west + row.north + row.south) / rho_up(k)
+                               - row.lower - row.upper;
+            }
 
             lower(column, k) = row.lower;
 
@@ -100,7 +111,8 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
     const Core::Field<1>& flex_mid,
     const Core::Field<1>& flex_up,
     Real inverse_dz,
-    Real diagonal_shift)
+    Real diagonal_shift,
+    const Core::Field<1>* dt_gamma)
     : grid_(checked_grid(grid)), halo_(halo),
       operation_(make_vertical_wind_diagnostic_device_view(grid.geometry())),
       shift_(diagonal_shift), rhs_("vertical_rhs",
@@ -158,6 +170,22 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
     const auto mid = flex_mid.get_host_data();
     const auto up = flex_up.get_host_data();
 
+    if (dt_gamma) {
+        const auto drag = dt_gamma->get_host_data();
+        if (static_cast<int>(drag.extent(0)) != nz) {
+            throw std::invalid_argument("Implicit w sponge profile extent mismatch.");
+        }
+        inverse_horizontal_scale_ = Core::Field<1>::ViewType("inverse_horizontal_scale", nz);
+        auto scale = Kokkos::create_mirror_view(inverse_horizontal_scale_);
+        for (int k = 0; k < nz; ++k) {
+            if (!std::isfinite(drag(k)) || drag(k) < real(0.)) {
+                throw std::invalid_argument("Invalid implicit w sponge strength.");
+            }
+            scale(k) = real(1.) / (real(1.) + drag(k));
+        }
+        Kokkos::deep_copy(inverse_horizontal_scale_, scale);
+    }
+
     for (int k = h; k <= last + 1; ++k) {
         positive(rho(k));
         positive(mid(k));
@@ -191,6 +219,7 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
         rhobar_up.get_device_data(),
         flex_mid.get_device_data(),
         flex_up.get_device_data(),
+        inverse_horizontal_scale_,
         lower_,
         pivot_,
         upper_normalized_,
@@ -366,11 +395,13 @@ VerticalEllipticSolver::solve_impl(const Core::Field<3>& q1_vorticity,
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {last + 1, ny - h, nx - h}),
         Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
+    const auto scale = inverse_horizontal_scale_;
     if (representation == VorticityInputRepresentation::PhysicalLegacy) {
         Kokkos::parallel_for("VerticalWeightedRHS",
             source_policy,
             KOKKOS_LAMBDA(const int k, const int j, const int i) {
-                rhs(k, j, i) = operation.calculate_weighted_rhs_at_t(q1, q2, k, j, i);
+                const Real source = operation.calculate_weighted_rhs_at_t(q1, q2, k, j, i);
+                rhs(k, j, i) = scale.data() ? scale(k) * source : source;
             });
     }
     else {
@@ -380,8 +411,9 @@ VerticalEllipticSolver::solve_impl(const Core::Field<3>& q1_vorticity,
         Kokkos::parallel_for("VerticalWeightedRHSContravariant",
             source_policy,
             KOKKOS_LAMBDA(const int k, const int j, const int i) {
-                rhs(k, j, i) =
+                const Real source =
                     operation.calculate_weighted_rhs_from_vvm_contravariant_at_t(q1, q2, k, j, i);
+                rhs(k, j, i) = scale.data() ? scale(k) * source : source;
             });
     }
 

@@ -26,12 +26,17 @@ public:
         const Core::Field<1>& flex_mid,
         const Core::Field<1>& flex_up,
         Real inverse_dz,
-        Real diagonal_shift);
+        Real diagonal_shift,
+        const Core::Field<1>* dt_gamma = nullptr);
 
     VerticalEllipticSolver(const VerticalEllipticSolver&) = delete;
     VerticalEllipticSolver& operator=(const VerticalEllipticSolver&) = delete;
 
     static void prepare_execution();
+
+    bool uses_implicit_w_sponge() const {
+        return inverse_horizontal_scale_.data() != nullptr;
+    }
 
     // Legacy physical/terrain-compatible path.
     //
@@ -80,6 +85,7 @@ private:
     Core::HaloExchanger& halo_;
     VerticalWindDiagnosticDeviceView operation_;
     Real shift_;
+    Core::Field<1>::ViewType inverse_horizontal_scale_;
     WorkField rhs_, first_, second_;
     Kokkos::View<Real*> density_up_;
     Kokkos::View<Real**> lower_, pivot_, upper_normalized_, temporary_;

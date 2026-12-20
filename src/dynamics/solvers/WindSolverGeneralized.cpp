@@ -14,6 +14,62 @@
 
 namespace VVM::Dynamics {
 namespace {
+void
+apply_implicit_w_sponge(Core::State& state,
+    const Core::Grid& grid,
+    Core::HaloExchanger& halo,
+    Core::Boundary::HorizontalBoundaryStencils* boundary,
+    Core::Field<3>* terrain_xi,
+    Core::Field<3>* terrain_eta) {
+    using Core::Geometry::HorizontalLocation;
+    const int h = grid.get_halo_cells(), nz = grid.get_local_total_points_z();
+    const int ny = grid.get_local_total_points_y(), nx = grid.get_local_total_points_x();
+    const auto& geometry = grid.geometry();
+    const auto gu = geometry.device_view(HorizontalLocation::U);
+    const auto gv = geometry.device_view(HorizontalLocation::V);
+    const auto inv_u = gu.inv_sqrt_g, inv_v = gv.inv_sqrt_g;
+    const Real dq1 = geometry.dq1(), dq2 = geometry.dq2();
+    const auto drag = state.get_field<1>("implicit_w_dt_gamma").get_device_data();
+    const auto& wf = state.get_field<3>("w");
+    const auto w = wf.get_device_data();
+    auto& xf = state.get_field<3>("xi_con");
+    auto& ef = state.get_field<3>("eta_con");
+    const auto xi = xf.get_mutable_device_data(), eta = ef.get_mutable_device_data();
+
+    // VVM stores -omega^2, so both increments use negative forward differences.
+    Kokkos::parallel_for("ImplicitVerticalSpongeCurl",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {nz - h - 1, ny - h, nx - h}),
+        KOKKOS_LAMBDA(int k, int j, int i) {
+            if (drag(k) > real(0.)) {
+                xi(k, j, i) -= drag(k) * inv_v(j, i) * (w(k, j + 1, i) - w(k, j, i)) / dq2;
+                eta(k, j, i) -= drag(k) * inv_u(j, i) * (w(k, j, i + 1) - w(k, j, i)) / dq1;
+            }
+        });
+    halo.exchange_multiple_halos(std::vector<Core::Field<3>*>{&xf, &ef});
+    if (boundary) {
+        boundary->fill_contravariant_vorticity_halos(xf, ef, wf);
+    }
+    if (terrain_xi) {
+        const auto xt = terrain_xi->get_mutable_device_data();
+        const auto et = terrain_eta->get_mutable_device_data();
+        Kokkos::parallel_for("ImplicitVerticalSpongeTerrain",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, 0, 0}, {nz - h - 1, ny, nx}),
+            KOKKOS_LAMBDA(int k, int j, int i) {
+                if (drag(k) > real(0.)) {
+                    xt(k, j, i) = xi(k, j, i);
+                    et(k, j, i) = eta(k, j, i);
+                }
+            });
+    }
+    Operators::transform_staggered_vector<false>(xi,
+        eta,
+        state.get_field<3>("xi").get_mutable_device_data(),
+        state.get_field<3>("eta").get_mutable_device_data(),
+        gv.contravariant_to_physical,
+        gu.contravariant_to_physical,
+        real(-1.));
+}
+
 struct CovariantPotentialVolume {
     Kokkos::View<Operators::GeneralizedHorizontalWindReconstructionDeviceView> reconstruction;
     Core::Field<2>::ViewType psi, chi;
@@ -206,7 +262,10 @@ WindSolver::initialize_generalized_solver(const int nz) {
         params_.flex_height_coef_mid,
         params_.flex_height_coef_up,
         mapped_inverse_dz_,
-        params_.get_value_host(params_.WRXMU));
+        params_.get_value_host(params_.WRXMU),
+        Core::vertical_velocity_profile(config_) == Core::VerticalVelocityProfile::ImplicitW
+            ? &state_.get_field<1>("implicit_w_dt_gamma")
+            : nullptr);
 
     GeneralizedWindDiagnostic::prepare_execution();
 }
@@ -521,13 +580,23 @@ WindSolver::execute_generalized_wind_diagnostic(const bool initial,
     const GeneralizedWindDiagnosticOptions& options) {
 
     const auto diagnose = [&]() {
+        std::function<void()> after_vertical_solve;
+        if (mapped_vertical_solver_->uses_implicit_w_sponge()) {
+            after_vertical_solve = [&]() {
+                const bool terrain = params_.max_topo_idx > grid_.get_halo_cells();
+                apply_implicit_w_sponge(state_, grid_, halo_exchanger_, bounded_q2_stencils_.get(),
+                    terrain ? mapped_terrain_xi_con_.get() : nullptr,
+                    terrain ? mapped_terrain_eta_con_.get() : nullptr);
+            };
+        }
         GeneralizedWindDiagnostic::diagnose(grid_,
             halo_exchanger_,
             *mapped_vertical_solver_,
             horizontal_elliptic_solver_,
             fields,
             workspace,
-            options);
+            options,
+            after_vertical_solve);
     };
 
 #if defined(ENABLE_NCCL)

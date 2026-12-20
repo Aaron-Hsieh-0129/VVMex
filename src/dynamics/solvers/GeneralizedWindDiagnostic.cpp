@@ -59,7 +59,8 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
     HorizontalEllipticSolver& horizontal_solver,
     const GeneralizedWindDiagnosticFields& fields,
     const HorizontalDiagnosticWorkspace& workspace,
-    const GeneralizedWindDiagnosticOptions& options) {
+    const GeneralizedWindDiagnosticOptions& options,
+    const std::function<void()>& after_vertical_solve) {
 
     const auto& horizontal = grid.horizontal_specification();
 
@@ -157,6 +158,10 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
 
         boundary->fill_physical_q2_neumann_halos(fields.w);
         boundary->fill_physical_q2_neumann_halos(fields.w_previous);
+    }
+
+    if (after_vertical_solve) {
+        after_vertical_solve();
     }
 
     const auto operation = make_vertical_wind_diagnostic_device_view(grid.geometry());

@@ -1,4 +1,5 @@
 #include "DynamicalCore.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include "numerical_methods/NumericalMethodFactory.hpp"
 #include "spatial_schemes/Takacs.hpp"
 #include "core/haloexchange/HaloExchanger.hpp"
@@ -109,6 +110,7 @@ DynamicalCore::DynamicalCore(const Utils::ConfigurationManager& config,
         config.get_value<bool>("dynamics.prognostic_variables.zeta.tendency_terms.coriolis.enable",
             false);
     enable_coriolis_ = coriolis_xi && coriolis_eta && coriolis_zeta;
+    implicit_momentum_sponge_ = Core::uses_implicit_momentum_sponge(config);
     enable_turbulence_ = config.get_value<bool>("physics.turbulence.enable_turbulence", false);
 
     diagnostic_scheme_ = std::make_unique<Takacs>(config_, grid_, halo_exchanger_, bc_manager_);
@@ -589,7 +591,8 @@ DynamicalCore::compute_wind_fields() {
 void
 DynamicalCore::compute_uvtopmn() {
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
-        wind_solver_->predict_top_angular_momentum(enable_coriolis_, enable_turbulence_);
+        wind_solver_->predict_top_angular_momentum(
+            enable_coriolis_, enable_turbulence_ && !implicit_momentum_sponge_);
         return;
     }
     const int nz = grid_.get_local_total_points_z();

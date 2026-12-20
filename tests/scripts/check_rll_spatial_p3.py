@@ -70,6 +70,8 @@ def main():
         config["output"]["output_dir"] = str(work / tag)
         if restart:
             config["restart"] = {"enable": True, "source_file": str(restart)}
+        else:
+            config.pop("restart", None)
         path = work / f"{tag}.json"
         path.write_text(json.dumps(config, indent=2))
         cmd = [args.launcher, *mpi_bind_args(), "-n", str(args.ranks)]
@@ -125,7 +127,26 @@ def main():
         for name in "u v w th xi eta zeta nc ni qi RKM RKH R_eta R_zeta".split():
             assert np.isfinite(a[name][:]).all(), name
             np.testing.assert_allclose(b[name][:], a[name][:], rtol=1.e-10, atol=1.e-13, err_msg=name)
-    print(f"PASS RLL spatial P3 initialization and restart, ranks={args.ranks}")
+    sponge = {"enable": False, "vertical_velocity_profile": "implicit_momentum",
+              "horizontal_cfl_limit": True, "vertical_cfl_limit": True}
+    config["dynamics"]["forcings"] = {"sponge_layer": sponge}
+    disabled = run("disabled_sponge", ["nc", "ni"], 1)
+    with h5py.File(files[1]) as original, h5py.File(disabled[1]) as inactive:
+        for name in "u v w th xi eta zeta RKM RKH".split():
+            np.testing.assert_allclose(inactive["Step0"][name][:], original["Step0"][name][:],
+                                       rtol=1.e-10, atol=1.e-13, err_msg=name)
+
+    sponge.clear()
+    sponge.update(enable=True, vertical_velocity_profile="implicit_w", profile="exponential",
+                  sponge_layer_base=6000., damp_vort=False, damp_horizontal_vort=False,
+                  damp_thermo=False)
+    damped = run("implicit_w", ["nc", "ni"], 1)
+    with h5py.File(files[1]) as original, h5py.File(damped[1]) as active:
+        w = active["Step0/w"][:]
+        assert np.isfinite(w).all()
+        assert np.any(w != original["Step0/w"][:])
+        np.testing.assert_array_equal(w[-1], 0.)
+    print(f"PASS RLL spatial P3 initialization, restart and sponge selection, ranks={args.ranks}")
 
 
 if __name__ == "__main__":

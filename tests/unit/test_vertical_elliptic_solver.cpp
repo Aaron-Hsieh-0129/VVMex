@@ -55,7 +55,7 @@ struct Reference {
     int nx, ny, nz, h;
     bool bounded, spherical;
     double dx, dy, radius = 1.0, south = 0.0;
-    std::vector<double> w, history, rho, rho_up, mid, up;
+    std::vector<double> w, history, rho, rho_up, mid, up, dt_gamma;
 
     Reference(const Grid& grid, bool stretched)
         : nx(grid.get_global_points_x()), ny(grid.get_global_points_y()),
@@ -64,7 +64,7 @@ struct Reference {
                   VVM::Core::HorizontalEdgeTopology::Bounded),
           spherical(grid.geometry().kind() == VVM::Core::Geometry::GeometryKind::RegularLatLon),
           dx(grid.geometry().dq1()), dy(grid.geometry().dq2()), w(nz * ny * nx, 0.0), history(w),
-          rho(nz), rho_up(nz), mid(nz), up(nz) {
+          rho(nz), rho_up(nz), mid(nz), up(nz), dt_gamma(nz, 0.) {
         if (spherical) {
             const auto& geometry =
                 dynamic_cast<const VVM::Core::Geometry::RegularLatLonGeometry&>(grid.geometry());
@@ -170,8 +170,10 @@ struct Reference {
                         const int level = k - h;
                         const double lower = -J * up[k] * mid[k] * .0001 / rho[k];
                         const double upper = -J * up[k] * mid[k + 1] * .0001 / rho[k + 1];
+                        const double scale = 1.0 + dt_gamma[k];
                         matrix[level * levels + level] =
-                            (shift + 2.0 * east + north + south_weight) / rho_up[k] - lower - upper;
+                            scale * (shift + 2.0 * east + north + south_weight) / rho_up[k]
+                            - lower - upper;
                         if (level > 0) {
                             matrix[level * levels + level - 1] = lower;
                         }
@@ -185,11 +187,10 @@ struct Reference {
                                           (cn * double(source(false, step, k, j, i)) -
                                               cs * double(source(false, step, k, j - 1, i))) /
                                               dy);
-                        rhs[level] =
-                            shift * current[index(k, j, i)] + forcing +
+                        rhs[level] = forcing + scale * (shift * current[index(k, j, i)] +
                             east * (current[index(k, j, i + 1)] + current[index(k, j, i - 1)]) +
                             north * current[solution_index(k, j + 1, i)] +
-                            south_weight * current[solution_index(k, j - 1, i)];
+                            south_weight * current[solution_index(k, j - 1, i)]);
                     }
                     const auto solution = dense_solve(matrix, rhs);
                     for (int k = h; k <= last; ++k) {
@@ -220,7 +221,7 @@ snapshot(const Field<3>& field) {
 }
 
 int
-run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched) {
+run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched, bool implicit = false) {
     const int nz = grid.get_local_total_points_z(), ny = grid.get_local_total_points_y(),
               nx = grid.get_local_total_points_x(), h = grid.get_halo_cells();
     Reference reference(grid, stretched);
@@ -240,8 +241,16 @@ run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched) 
     Field<3> w("w", {nz, ny, nx}), previous("previous", {nz, ny, nx}),
         replay_w("replay_w", {nz, ny, nx}), replay_previous("replay_previous", {nz, ny, nx});
     const Real shift = stretched ? real(.25) : real(0.0);
-    VerticalEllipticSolver direct(grid, halo, rho, density, mid, up, real(.01), shift);
-    VerticalEllipticSolver replay(grid, halo, rho, density, mid, up, real(.01), shift);
+    Field<1> drag("dt_gamma", {nz});
+    if (implicit) {
+        for (int k = nz / 2; k < nz - h - 1; ++k) {
+            reference.dt_gamma[k] = Real(double(k - nz / 2 + 1) / (nz - h - 1 - nz / 2));
+        }
+        upload(drag, reference.dt_gamma);
+    }
+    const auto* profile = implicit ? &drag : nullptr;
+    VerticalEllipticSolver direct(grid, halo, rho, density, mid, up, real(.01), shift, profile);
+    VerticalEllipticSolver replay(grid, halo, rho, density, mid, up, real(.01), shift, profile);
     const auto sources = [&](int step) {
         auto x = Kokkos::create_mirror(xi.get_device_data()),
              e = Kokkos::create_mirror(eta.get_device_data());
@@ -326,11 +335,12 @@ run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched) 
         const bool pass = global[0] && global[1] && global[2] && global[3] &&
                           error <= (sizeof(Real) == sizeof(double) ? 2e-10 : 5e-4);
         if (grid.get_mpi_rank() == 0) {
-            std::printf("ranks=%d iterations=%d stretched=%d step=%d exact=%d sources=%d "
+            std::printf("ranks=%d iterations=%d stretched=%d implicit=%d step=%d exact=%d sources=%d "
                         "history=%d surfaces_finite=%d reference_error=%.3e %s\n",
                 grid.get_mpi_size(),
                 iterations,
                 int(stretched),
+                int(implicit),
                 step,
                 global[0],
                 global[1],
@@ -354,6 +364,7 @@ run(const Grid& grid, HaloExchanger& halo) {
             failures += run_case(grid, halo, iterations, stretched);
         }
     }
+    failures += run_case(grid, halo, 4, true, true);
     return failures;
 }
 } // namespace

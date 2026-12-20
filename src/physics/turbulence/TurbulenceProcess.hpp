@@ -175,6 +175,7 @@ private:
     TerrainMasks masks_;
 
     bool coefficient_cap_enabled_ = false;
+    bool implicit_momentum_sponge_ = false;
     VVM::Real coefficient_cap_safety_factor_ = real(0.8);
     VVM::Real unit_diffusion_rate_bound_ = real(0.0);
     void initialize_coefficient_cap(Core::State& state);
