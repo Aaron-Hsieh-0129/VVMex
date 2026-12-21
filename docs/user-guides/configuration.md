@@ -189,7 +189,9 @@ Copy and edit this starter grid:
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `total_time_s` | real | *required* | Nonnegative end time in elapsed simulation seconds, including time before a restart. |
-| `dt_s` | real | *required* | Positive model time step in seconds. Several physics frequencies must be divisible by this value. |
+| `dt_s` | real | *required* | Fixed time step in seconds, or the maximum step when variable stepping is enabled. Several physics frequencies must be divisible by this value. |
+| `variable_dt.enable` | boolean | off | Set to `true` to adjust the step using the global CFL estimate. Required if the `variable_dt` block is present. |
+| `variable_dt.cfl_target` | real | `0.6` | Target Courant number in (0, 1]. Ignored when disabled. |
 | `output_interval_s` | real | *required* | Positive output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
 | `idealized_test` | string | `"none"` | Selects initialization and, for the dynamics benchmarks, whether to diagnose winds. |
 
@@ -213,6 +215,31 @@ Copy and edit these small-run values:
   }
 }
 ```
+
+### Variable time step for cold-start RLL runs
+
+With these settings the model can select 4, 2, 1, 0.5 or 0.25 seconds.
+Set `enable` to `false` to keep the step fixed at 4 seconds.
+
+```json
+{
+  "simulation": {
+    "total_time_s": 259200,
+    "output_interval_s": 3600,
+    "dt_s": 4,
+    "variable_dt": {
+      "enable": true,
+      "cfl_target": 0.6
+    }
+  }
+}
+```
+
+Use whole seconds for `dt_s` and multiples of it for the output interval and end time.
+Leave the vertical velocity sponge off. If even `dt_s / 16` exceeds the CFL
+target, the run stops. The startup log shows the selected mode and step size.
+The `variable_dt` block takes precedence over the legacy `simulation.cfl_target`
+key. Without either setting, the step stays fixed.
 
 ## `initial_conditions`
 

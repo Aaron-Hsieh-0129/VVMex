@@ -87,6 +87,9 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
     const auto target = budget_.get_mutable_device_data();
     const auto previous = previous_flux_.get_mutable_device_data();
     const bool ab2 = have_history_;
+    const auto ratio = state.has_field("cfl_dt_ratio")
+        ? state.get_field<0>("cfl_dt_ratio").get_device_data()
+        : Kokkos::View<Real>{};
     const bool diagnostics = state.has_field("top_aam_adv");
     const auto output = [&](const char* name) {
         return diagnostics ? state.get_field<2>(name).get_mutable_device_data()
@@ -107,7 +110,8 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
             const Real face_m = m + lower_weight * (r * r * u(b, j, i) - m);
             const Real inv_mass = real(1) / (rho(t) * dz(t));
             const Real flux = mass_flux * (face_m + rotation * r * r) * inv_mass;
-            const Real adv = ab2 ? real(1.5) * flux - real(0.5) * previous(j, i) : flux;
+            const Real weight = ratio.data() ? real(0.5) * ratio() : real(0.5);
+            const Real adv = ab2 ? (real(1) + weight) * flux - weight * previous(j, i) : flux;
             previous(j, i) = flux;
 
             // Physics is forward Euler. R_eta is physical vertical shear at U.

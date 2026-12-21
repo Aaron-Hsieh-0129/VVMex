@@ -386,6 +386,12 @@ Model::run_step(VVM::Real dt) {
 
     size_t current_step = state_.get_step();
     VVM::Real current_time = state_.get_time();
+    bool physics_tick = true;
+    if (state_.has_field("cfl_dt_ratio")) {
+        const auto base = config_.get_value<VVM::Real>("simulation.dt_s");
+        current_step = static_cast<size_t>(current_time / base);
+        physics_tick = current_time == current_step * base;
+    }
 
     if (lateral_boundary_nudging_) {
         VVM::Utils::Timer timer("lateral_boundary_nudging");
@@ -408,7 +414,7 @@ Model::run_step(VVM::Real dt) {
         VVM::Utils::Timer timer("radiation");
 
         // Update net heating used for calculating th tendency
-        if (Utils::is_process_step(current_step, rad_freq_in_steps_)) {
+        if (physics_tick && Utils::is_process_step(current_step, rad_freq_in_steps_)) {
             radiation_->run(state_, dt);
         }
 
@@ -485,7 +491,7 @@ Model::run_step(VVM::Real dt) {
         // So do this in the furture:
         // const bool is_compute_step = Utils::is_process_step(current_step, surface_process_steps_);
         const bool is_compute_step =
-            Utils::is_legacy_surface_compute_step(current_step, surface_process_steps_);
+            physics_tick && Utils::is_legacy_surface_compute_step(current_step, surface_process_steps_);
         if (is_compute_step) {
             // NOTE: Even the configuration specified tco_ocean model which is not from surface_, surface_ stil calculates surface friction for xi and eta.
             // note that the dt for land module should be calling time step because the soil T needs to be updated

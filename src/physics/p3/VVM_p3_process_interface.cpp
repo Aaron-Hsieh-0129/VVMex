@@ -1126,7 +1126,10 @@ void VVM_P3_Interface::run(VVM::Core::State &state, const VVM::Real dt) {
     }
 
     int output_steps = std::round(m_output_interval_s / dt);
-    if (m_infrastructure.it > 0 && (m_infrastructure.it % output_steps) == 0) {
+    const bool output_due = state.has_field("cfl_dt_ratio")
+        ? std::fmod(state.get_time() + dt, m_output_interval_s) == 0
+        : (m_infrastructure.it > 0 && (m_infrastructure.it % output_steps) == 0);
+    if (output_due) {
         this->compute_time_averaged_precip(state);
         m_need_reset_precip = true;
     }

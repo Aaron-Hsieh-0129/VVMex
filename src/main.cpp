@@ -34,6 +34,56 @@
 #include "driver/Model.hpp"
 #include "io/sst/IOServer.hpp"
 
+// One Courant sum per physical cell and one global scalar per compute rank.
+static double
+max_rll_courant_rate(VVM::Core::State& state, const VVM::Core::Parameters& params,
+    VVM::Core::ScalarView peak) {
+    const auto& grid = state.get_grid();
+    const auto& geom = grid.horizontal_specification().geometry;
+    const int h = grid.get_halo_cells();
+    const auto radius = geom.regular_lat_lon.radius;
+    const auto rdx = 1 / (radius * geom.dq1), rdy = 1 / (radius * geom.dq2);
+    const auto sec = grid.geometry().device_view(VVM::Core::Geometry::HorizontalLocation::U)
+                         .sqrt_g_g_contra.a11;
+    const auto rdz = params.rdz;
+    const auto flex = params.flex_height_coef_mid.get_device_data();
+    const auto u = state.get_field<3>("u").get_device_data();
+    const auto v = state.get_field<3>("v").get_device_data();
+    const auto w = state.get_field<3>("w").get_device_data();
+    Kokkos::parallel_reduce("RllCourantRate",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h},
+            {grid.get_local_total_points_z() - h, grid.get_local_total_points_y() - h,
+                grid.get_local_total_points_x() - h}),
+        KOKKOS_LAMBDA(int k, int j, int i, VVM::Real& result) {
+            const VVM::Real rate = Kokkos::abs(u(k, j, i)) * rdx * sec(j, i) +
+                Kokkos::abs(v(k, j, i)) * rdy + Kokkos::abs(w(k, j, i)) * rdz() * flex(k);
+            result = Kokkos::isfinite(rate) ? Kokkos::max(result, rate) : VVM::Real(1e30);
+        }, Kokkos::Max<VVM::Real, VVM::Core::ScalarView::memory_space>(peak));
+    VVM::Real rate;
+#if defined(ENABLE_NCCL)
+    // The Kokkos reduction and NCCL share the default CUDA stream.
+    const auto status = ncclAllReduce(peak.data(), peak.data(), 1, VVM_NCCL_REAL,
+        ncclMax, state.get_nccl_comm(), state.get_cuda_stream());
+    if (status != ncclSuccess) throw std::runtime_error(ncclGetErrorString(status));
+    Kokkos::deep_copy(rate, peak);
+#else
+    Kokkos::deep_copy(rate, peak);
+    MPI_Allreduce(MPI_IN_PLACE, &rate, 1, VVM_MPI_REAL, MPI_MAX, grid.get_cart_comm());
+#endif
+    return rate;
+}
+
+// Keep the solver's 2*x - history extrapolation consistent across a step change.
+template <size_t Dim>
+static void
+rescale_guess(VVM::Core::State& state, const char* name, const char* previous, VVM::Real ratio) {
+    const auto x = state.get_field<Dim>(name).get_device_data();
+    const auto y = state.get_field<Dim>(previous).get_mutable_device_data();
+    Kokkos::parallel_for("RescaleWindGuess", y.size(), KOKKOS_LAMBDA(size_t i) {
+        y.data()[i] = x.data()[i] + ratio * (y.data()[i] - x.data()[i]);
+    });
+}
+
 #if defined(ENABLE_NCCL)
 void
 init_nccl(ncclComm_t* comm, int rank, int size, MPI_Comm mpi_comm) {
@@ -429,8 +479,76 @@ run_vvm(int argc, char* argv[], int world_rank, int world_size) {
                 (std::floor(state.get_time() / output_interval) + 1.0) * output_interval;
         }
 
+        bool variable_dt;
+        double target;
+        if (config.has_key("simulation.variable_dt")) {
+            variable_dt = config.get_value<bool>("simulation.variable_dt.enable");
+            target = config.get_value<double>("simulation.variable_dt.cfl_target", 0.6);
+        }
+        else {
+            // Older configurations enabled variable steps with a positive CFL target.
+            target = config.get_value<double>("simulation.cfl_target", 0.0);
+            variable_dt = target != 0;
+        }
+        const double base_dt = dt;
+        VVM::Core::ScalarView peak;
+        double last_ratio = 0;
+        if (variable_dt) {
+            if (!(target > 0 && target <= 1) || restart_enabled ||
+                grid.geometry().kind() != VVM::Core::Geometry::GeometryKind::RegularLatLon ||
+                config.get_value<std::string>(
+                    "dynamics.forcings.sponge_layer.vertical_velocity_profile", "none") != "none" ||
+                std::fmod(total_time, dt) != 0 || std::fmod(output_interval, dt) != 0 ||
+                std::floor(dt) != dt || VVM::Real(total_time - dt / 16) == VVM::Real(total_time)) {
+                throw std::invalid_argument("CFL subcycling requires a cold RLL run, no w sponge, "
+                    "integer base step, aligned output/end times and 0 < cfl_target <= 1.");
+            }
+            peak = VVM::Core::ScalarView("peak_courant_rate");
+            state.add_field<0>("cfl_dt_ratio", {});
+            if (split_rank == 0) {
+                std::cout << "[Time step] variable_dt=on, max dt=" << base_dt
+                          << " s, min dt=" << base_dt / 16 << " s, CFL target=" << target << std::endl;
+            }
+        }
+        else if (split_rank == 0) {
+            std::cout << "[Time step] variable_dt=off, fixed dt=" << base_dt << " s" << std::endl;
+        }
+
         // Simulation loop
         while (state.get_time() < total_time) {
+            if (variable_dt) {
+                const double rate = max_rll_courant_rate(state, parameters, peak);
+                const double time = state.get_time();
+                double next = dt;
+                while (next > base_dt / 16 && next * rate > target) next *= 0.5;
+                if (next * rate > target || VVM::Real(time + next) == time) {
+                    throw std::runtime_error("CFL substep limit exceeded at t=" +
+                        std::to_string(time) + ", rate=" + std::to_string(rate));
+                }
+                if (next == dt && dt < base_dt && 2 * dt * rate < 0.8 * target &&
+                    std::fmod(time, 2 * dt) == 0) {
+                    next *= 2;
+                }
+                const double ratio = next / dt;
+                if (ratio != last_ratio) {
+                    Kokkos::deep_copy(state.get_field<0>("cfl_dt_ratio").get_mutable_device_data(),
+                        VVM::Real(ratio));
+                    last_ratio = ratio;
+                }
+                if (next != dt) {
+                    if (state.get_step() != 0) {
+                        rescale_guess<3>(state, "w", "W3DNM1", ratio);
+                        rescale_guess<2>(state, "psi", "psinm1", ratio);
+                        rescale_guess<2>(state, "chi", "chinm1", ratio);
+                    }
+                    Kokkos::deep_copy(parameters.dt, VVM::Real(next));
+                }
+                if (split_rank == 0 && (state.get_step() == 0 || next != dt)) {
+                    std::cout << "[CFL] t=" << time << " dt=" << next
+                              << " Courant=" << rate * next << std::endl;
+                }
+                dt = next;
+            }
             model.run_step(dt);
 
             state.increment_step();
