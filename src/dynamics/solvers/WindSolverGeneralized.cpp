@@ -255,6 +255,8 @@ WindSolver::initialize_generalized_solver(const int nz) {
         spacing(k) = distance > real(0.0) ? distance : (flex(k) > real(0.0) ? dz / flex(k) : dz);
     });
 
+    const bool solve_air_only =
+        config_.get_value<bool>("dynamics.solver.solve_w_in_air_only", false);
     mapped_vertical_solver_ = std::make_unique<VerticalEllipticSolver>(grid_,
         halo_exchanger_,
         state_.get_field<1>("rhobar"),
@@ -265,7 +267,8 @@ WindSolver::initialize_generalized_solver(const int nz) {
         params_.get_value_host(params_.WRXMU),
         Core::vertical_velocity_profile(config_) == Core::VerticalVelocityProfile::ImplicitW
             ? &state_.get_field<1>("implicit_w_dt_gamma")
-            : nullptr);
+            : nullptr,
+        solve_air_only ? &state_.get_field<3>("ITYPEW") : nullptr);
 
     GeneralizedWindDiagnostic::prepare_execution();
 }

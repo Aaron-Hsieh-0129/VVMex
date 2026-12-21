@@ -47,6 +47,22 @@ checked_grid(const Core::Grid& grid) {
     return grid;
 }
 
+struct FindFirstAirLevel {
+    Core::Field<3>::ViewType mask;
+    Kokkos::View<int**> bottom;
+    int halo, last;
+
+    KOKKOS_INLINE_FUNCTION
+    void
+    operator()(int j, int i) const {
+        int k = halo;
+        while (k <= last && mask(k, j, i) != real(1.0)) {
+            ++k;
+        }
+        bottom(j, i) = k;
+    }
+};
+
 struct BuildGeneralizedVerticalLineFactorsFunctor {
     VerticalWindDiagnosticDeviceView operation;
 
@@ -56,6 +72,7 @@ struct BuildGeneralizedVerticalLineFactorsFunctor {
     Core::Field<1>::ViewType flex_up;
     Core::Field<1>::ViewType inverse_horizontal_scale;
 
+    Kokkos::View<int**> first_air;
     Kokkos::View<Real**> lower;
     Kokkos::View<Real**> pivot;
     Kokkos::View<Real**> upper;
@@ -74,7 +91,8 @@ struct BuildGeneralizedVerticalLineFactorsFunctor {
 
         const int i = halo + column % physical_nx;
 
-        for (int k = halo; k <= last; ++k) {
+        const int bottom = first_air.data() ? first_air(j, i) : halo;
+        for (int k = bottom; k <= last; ++k) {
 
             auto row =
                 operation
@@ -93,7 +111,7 @@ struct BuildGeneralizedVerticalLineFactorsFunctor {
             lower(column, k) = row.lower;
 
             const Real diagonal =
-                row.diagonal - (k == halo ? real(0.0) : row.lower * upper(column, k - 1));
+                row.diagonal - (k == bottom ? real(0.0) : row.lower * upper(column, k - 1));
 
             pivot(column, k) = diagonal;
 
@@ -112,7 +130,8 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
     const Core::Field<1>& flex_up,
     Real inverse_dz,
     Real diagonal_shift,
-    const Core::Field<1>* dt_gamma)
+    const Core::Field<1>* dt_gamma,
+    const Core::Field<3>* w_mask)
     : grid_(checked_grid(grid)), halo_(halo),
       operation_(make_vertical_wind_diagnostic_device_view(grid.geometry())),
       shift_(diagonal_shift), rhs_("vertical_rhs",
@@ -163,6 +182,15 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
             throw std::invalid_argument("Vertical solver profile "
                                         "extent mismatch.");
         }
+    }
+
+    if (w_mask) {
+        validate(*w_mask);
+        const auto mask = w_mask->get_device_data();
+        first_air_ = Kokkos::View<int**>("vertical_first_air", ny, nx);
+        Kokkos::parallel_for("VerticalFirstAir",
+            Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {ny, nx}),
+            FindFirstAirLevel{mask, first_air_, h, last});
     }
 
     const auto rho = rhobar.get_host_data();
@@ -220,6 +248,7 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
         flex_mid.get_device_data(),
         flex_up.get_device_data(),
         inverse_horizontal_scale_,
+        first_air_,
         lower_,
         pivot_,
         upper_normalized_,
@@ -245,8 +274,13 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
     const auto upper_host =
         Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), upper_normalized_);
 
+    const auto bottom_host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), first_air_);
     for (int column = 0; column < columns; ++column) {
-        for (int k = h; k <= last; ++k) {
+        const int bottom = bottom_host.data() ? bottom_host(h + column / ni, h + column % ni) : h;
+        if (bottom > last) {
+            throw std::invalid_argument("Terrain leaves no interior w level.");
+        }
+        for (int k = bottom; k <= last; ++k) {
             positive(pivot_host(column, k));
             if (!std::isfinite(lower_host(column, k)) || !std::isfinite(upper_host(column, k))) {
                 throw std::invalid_argument("Nonfinite generalized "
@@ -376,7 +410,13 @@ VerticalEllipticSolver::solve_impl(const Core::Field<3>& q1_vorticity,
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx}),
         Kokkos::Experimental::WorkItemProperty::HintLightWeight);
 
+    const auto first_air = first_air_;
     Kokkos::parallel_for("VerticalGuessAndHistory", light3, KOKKOS_LAMBDA(int k, int j, int i) {
+        if (first_air.data() && k >= h && k < first_air(j, i)) {
+            first(k, j, i) = real(0.0);
+            history(k, j, i) = real(0.0);
+            return;
+        }
         const Real old = wd(k, j, i);
         Real guess = old;
 
@@ -419,6 +459,7 @@ VerticalEllipticSolver::solve_impl(const Core::Field<3>& q1_vorticity,
 
     refresh(first_, 1);
 
+    // Both sweep buffers start at zero below terrain and only air levels are overwritten.
     Kokkos::deep_copy(Kokkos::DefaultExecutionSpace(), second_.get_mutable_device_data(), first);
 
     WorkField* current = &first_;
@@ -442,12 +483,13 @@ VerticalEllipticSolver::solve_impl(const Core::Field<3>& q1_vorticity,
         Kokkos::parallel_for("VerticalFixedLineSweep", policy, KOKKOS_LAMBDA(int column) {
             const int j = h + column / ni;
             const int i = h + column % ni;
-            for (int k = h; k <= last; ++k) {
+            const int bottom = first_air.data() ? first_air(j, i) : h;
+            for (int k = bottom; k <= last; ++k) {
                 const Real r = shift * p(k, j, i) + rhs(k, j, i) +
                                operation.calculate_horizontal_neighbors_at_t(p, k, j, i);
 
                 temporary(column, k) =
-                    (r - (k == h ? real(0.0) : lower(column, k) * temporary(column, k - 1))) /
+                    (r - (k == bottom ? real(0.0) : lower(column, k) * temporary(column, k - 1))) /
                     pivot(column, k);
             }
 
@@ -455,7 +497,7 @@ VerticalEllipticSolver::solve_impl(const Core::Field<3>& q1_vorticity,
 
             c(last, j, i) = next / density(last);
 
-            for (int k = last - 1; k >= h; --k) {
+            for (int k = last - 1; k >= bottom; --k) {
                 const Real value = temporary(column, k) - upper(column, k) * next;
                 c(k, j, i) = value / density(k);
                 next = value;

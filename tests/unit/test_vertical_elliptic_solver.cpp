@@ -54,6 +54,7 @@ struct Graph {
 struct Reference {
     int nx, ny, nz, h;
     bool bounded, spherical;
+    bool terrain = false;
     double dx, dy, radius = 1.0, south = 0.0;
     std::vector<double> w, history, rho, rho_up, mid, up, dt_gamma;
 
@@ -94,6 +95,12 @@ struct Reference {
             j = j < 0 ? -1 - j : (j >= ny ? 2 * ny - 1 - j : j);
         }
         return index(k, j, i);
+    }
+
+    int
+    bottom(int j, int i) const {
+        const int n = solution_index(0, j, i);
+        return terrain ? h + ((n / nx + n % nx) % 3) : h;
     }
 
     Real
@@ -150,7 +157,7 @@ struct Reference {
             for (int j = 0; j < ny; ++j) {
                 for (int i = 0; i < nx; ++i) {
                     const int p = index(k, j, i);
-                    current[p] = 2.0 * w[p] - history[p];
+                    current[p] = k < bottom(j, i) ? 0.0 : 2.0 * w[p] - history[p];
                 }
             }
         }
@@ -168,6 +175,10 @@ struct Reference {
                     std::vector<double> matrix(levels * levels, 0.0), rhs(levels);
                     for (int k = h; k <= last; ++k) {
                         const int level = k - h;
+                        if (k < bottom(j, i)) {
+                            matrix[level * levels + level] = 1.0;
+                            continue;
+                        }
                         const double lower = -J * up[k] * mid[k] * .0001 / rho[k];
                         const double upper = -J * up[k] * mid[k + 1] * .0001 / rho[k + 1];
                         const double scale = 1.0 + dt_gamma[k];
@@ -221,7 +232,12 @@ snapshot(const Field<3>& field) {
 }
 
 int
-run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched, bool implicit = false) {
+run_case(const Grid& grid,
+    HaloExchanger& halo,
+    int iterations,
+    bool stretched,
+    bool implicit = false,
+    bool terrain = false) {
     const int nz = grid.get_local_total_points_z(), ny = grid.get_local_total_points_y(),
               nx = grid.get_local_total_points_x(), h = grid.get_halo_cells();
     Reference reference(grid, stretched);
@@ -248,9 +264,27 @@ run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched, 
         }
         upload(drag, reference.dt_gamma);
     }
+    reference.terrain = terrain;
+    Field<3> mask("ITYPEW", {nz, ny, nx});
+    if (terrain) {
+        auto host = Kokkos::create_mirror(mask.get_device_data());
+        for (int j = 0; j < ny; ++j) {
+            for (int i = 0; i < nx; ++i) {
+                const int bottom = reference.bottom(grid.get_local_physical_start_y() + j - h,
+                    grid.get_local_physical_start_x() + i - h);
+                for (int k = 0; k < nz; ++k) {
+                    host(k, j, i) = k < bottom ? real(0.) : real(1.);
+                }
+            }
+        }
+        Kokkos::deep_copy(mask.get_mutable_device_data(), host);
+    }
+    const auto* w_mask = terrain ? &mask : nullptr;
     const auto* profile = implicit ? &drag : nullptr;
-    VerticalEllipticSolver direct(grid, halo, rho, density, mid, up, real(.01), shift, profile);
-    VerticalEllipticSolver replay(grid, halo, rho, density, mid, up, real(.01), shift, profile);
+    VerticalEllipticSolver
+        direct(grid, halo, rho, density, mid, up, real(.01), shift, profile, w_mask);
+    VerticalEllipticSolver
+        replay(grid, halo, rho, density, mid, up, real(.01), shift, profile, w_mask);
     const auto sources = [&](int step) {
         auto x = Kokkos::create_mirror(xi.get_device_data()),
              e = Kokkos::create_mirror(eta.get_device_data());
@@ -277,6 +311,19 @@ run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched, 
     previous.set_to_zero();
     replay_w.set_to_zero();
     replay_previous.set_to_zero();
+    if (terrain) {
+        auto stale = Kokkos::create_mirror(mask.get_device_data());
+        Kokkos::deep_copy(stale, mask.get_device_data());
+        for (int k = 0; k < nz; ++k) {
+            for (int j = 0; j < ny; ++j) {
+                for (int i = 0; i < nx; ++i) {
+                    stale(k, j, i) = k >= h && stale(k, j, i) == real(0.) ? real(7.) : real(0.);
+                }
+            }
+        }
+        Kokkos::deep_copy(previous.get_mutable_device_data(), stale);
+        Kokkos::deep_copy(replay_previous.get_mutable_device_data(), stale);
+    }
     Kokkos::fence();
 #if defined(ENABLE_NCCL)
     Graph graph;
@@ -316,7 +363,7 @@ run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched, 
                     maximum_error =
                         std::max(maximum_error, std::abs(double(actual(k, j, i)) - expected));
                     maximum_value = std::max(maximum_value, std::abs(expected));
-                    if (k < h || k > nz - h - 2) {
+                    if (k < reference.bottom(gj, gi) || k > nz - h - 2) {
                         surfaces = surfaces && actual(k, j, i) == real(0.0);
                     }
                 }
@@ -335,12 +382,14 @@ run_case(const Grid& grid, HaloExchanger& halo, int iterations, bool stretched, 
         const bool pass = global[0] && global[1] && global[2] && global[3] &&
                           error <= (sizeof(Real) == sizeof(double) ? 2e-10 : 5e-4);
         if (grid.get_mpi_rank() == 0) {
-            std::printf("ranks=%d iterations=%d stretched=%d implicit=%d step=%d exact=%d sources=%d "
+            std::printf("ranks=%d iterations=%d stretched=%d implicit=%d terrain=%d step=%d "
+                        "exact=%d sources=%d "
                         "history=%d surfaces_finite=%d reference_error=%.3e %s\n",
                 grid.get_mpi_size(),
                 iterations,
                 int(stretched),
                 int(implicit),
+                int(terrain),
                 step,
                 global[0],
                 global[1],
@@ -365,6 +414,8 @@ run(const Grid& grid, HaloExchanger& halo) {
         }
     }
     failures += run_case(grid, halo, 4, true, true);
+    failures += run_case(grid, halo, 1, false, false, true);
+    failures += run_case(grid, halo, 4, true, true, true);
     return failures;
 }
 } // namespace

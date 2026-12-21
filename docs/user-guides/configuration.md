@@ -845,6 +845,7 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | `WRXMU` | real | *required* | Relaxation parameter for the vertical solver and horizontal Jacobi. With horizontal PCG it applies only to the vertical solver. Both PCG and its multigrid preconditioner use the unshifted horizontal operator. |
 | `initial_iterations` | int | *required for mapped solves* | Positive horizontal Jacobi sweep count for the first wind diagnosis. |
 | `vertical_iterations` | int | *required for mapped solves* | Positive iteration count for the mapped vertical solve. |
+| `solve_w_in_air_only` | bool | `false` | In the mapped vertical solve, start each column at the first open W level from `ITYPEW`. Keep vertical velocity and its history zero below that level. The default solves the full column. |
 | `psi_q2_plus` | real | derived | Prescribes the upper `q2` wall streamfunction in a mapped channel. The analytic RLL initializer supplies its own wall value. |
 
 To use the prognostic circulation, set `predict_top_angular_momentum` to
