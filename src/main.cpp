@@ -42,13 +42,10 @@ struct StabilityRates {
     VVM::Real advection, diffusion;
 };
 
-struct RllStabilityScan {
+struct StabilityScan {
     using Real = VVM::Real;
     using value_type = StabilityRates;
-    Real rdx, rdy;
-    VVM::Core::Geometry::GeometryField2D sec;
-    VVM::Core::ScalarView rdz;
-    Kokkos::View<Real*> flex;
+    VVM::Driver::CourantMetric metric;
     Kokkos::View<Real***> u, v, w, km, kh;
 
     KOKKOS_INLINE_FUNCTION void
@@ -64,8 +61,7 @@ struct RllStabilityScan {
 
     KOKKOS_INLINE_FUNCTION void
     operator()(int k, int j, int i, value_type& r) const {
-        const Real rate = Kokkos::abs(u(k, j, i)) * rdx * sec(j, i) +
-                          Kokkos::abs(v(k, j, i)) * rdy + Kokkos::abs(w(k, j, i)) * rdz() * flex(k);
+        const Real rate = metric.rate(k, j, i, u(k, j, i), v(k, j, i), w(k, j, i));
         constexpr auto invalid = Kokkos::Experimental::infinity_v<Real>;
         r.advection = Kokkos::isfinite(rate) ? Kokkos::max(r.advection, rate) : invalid;
         if (km.data()) {
@@ -78,19 +74,13 @@ struct RllStabilityScan {
 };
 
 static StabilityRates
-max_rll_rates(VVM::Core::State& state,
+max_stability_rates(VVM::Core::State& state,
     const VVM::Core::Parameters& params,
     const Kokkos::View<StabilityRates>& peaks,
     VVM::Real unit_diffusion_rate) {
     const auto& grid = state.get_grid();
-    const auto& geom = grid.horizontal_specification().geometry;
     const int h = grid.get_halo_cells();
-    const auto radius = geom.regular_lat_lon.radius;
-    RllStabilityScan scan{VVM::real(1) / (radius * geom.dq1),
-        VVM::real(1) / (radius * geom.dq2),
-        grid.geometry().device_view(VVM::Core::Geometry::HorizontalLocation::U).sqrt_g_g_contra.a11,
-        params.rdz,
-        params.flex_height_coef_mid.get_device_data(),
+    StabilityScan scan{VVM::Driver::CourantMetric(grid, params),
         state.get_field<3>("u").get_device_data(),
         state.get_field<3>("v").get_device_data(),
         state.get_field<3>("w").get_device_data(),
@@ -100,7 +90,7 @@ max_rll_rates(VVM::Core::State& state,
         scan.km = state.get_field<3>("RKM").get_device_data();
         scan.kh = state.get_field<3>("RKH").get_device_data();
     }
-    Kokkos::parallel_reduce("RllStabilityRates",
+    Kokkos::parallel_reduce("StabilityRates",
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h},
             {grid.get_local_total_points_z() - h,
                 grid.get_local_total_points_y() - h,
@@ -540,7 +530,7 @@ run_vvm(int argc, char* argv[], int world_rank, int world_size) {
         double target;
         if (config.has_key("simulation.variable_dt")) {
             variable_dt = config.get_value<bool>("simulation.variable_dt.enable");
-            target = config.get_value<double>("simulation.variable_dt.cfl_target", 0.6);
+            target = config.get_value<double>("simulation.variable_dt.cfl_target", 0.5);
         }
         else {
             // Older configurations enabled variable steps with a positive CFL target.
@@ -553,14 +543,14 @@ run_vvm(int argc, char* argv[], int world_rank, int world_size) {
         VVM::Real unit_diffusion_rate = 0;
         double last_ratio = 0;
         if (variable_dt) {
+            const auto profile = VVM::Core::vertical_velocity_profile(config);
             if (!(target > 0 && target <= 1) ||
-                grid.geometry().kind() != VVM::Core::Geometry::GeometryKind::RegularLatLon ||
-                VVM::Core::vertical_velocity_profile(config) !=
-                    VVM::Core::VerticalVelocityProfile::None ||
+                (profile != VVM::Core::VerticalVelocityProfile::None &&
+                    profile != VVM::Core::VerticalVelocityProfile::ImplicitW) ||
                 std::fmod(total_time, dt) != 0 || std::fmod(output_interval, dt) != 0 ||
                 std::floor(dt) != dt || VVM::Real(total_time - dt / 16) == VVM::Real(total_time)) {
                 throw std::invalid_argument(
-                    "CFL subcycling requires an RLL run, no w sponge, "
+                    "CFL subcycling requires vertical_velocity_profile none or implicit_w, "
                     "integer base step, aligned output/end times and 0 < cfl_target <= 1.");
             }
             if (restart_enabled) {
@@ -615,7 +605,7 @@ run_vvm(int argc, char* argv[], int world_rank, int world_size) {
         // Simulation loop
         while (state.get_time() < total_time) {
             if (variable_dt) {
-                const auto rates = max_rll_rates(state, parameters, peaks, unit_diffusion_rate);
+                const auto rates = max_stability_rates(state, parameters, peaks, unit_diffusion_rate);
                 const double rate = rates.advection;
                 const double time = state.get_time();
                 double next = dt;

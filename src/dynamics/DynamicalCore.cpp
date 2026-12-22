@@ -561,13 +561,13 @@ DynamicalCore::compute_zeta_vertical_structure(Core::State& state) const {
 }
 
 void
-DynamicalCore::compute_wind_fields() {
+DynamicalCore::compute_wind_fields(Real step_fraction) {
     using Core::Geometry::GeometryKind;
     const auto geometry_kind = grid_.geometry().kind();
 
     // WindSolver owns geometry-specific wind recovery and representation
     // finalization.
-    wind_solver_->solve(bc_manager_);
+    wind_solver_->solve(bc_manager_, step_fraction);
 
     mean_wind_state_->invalidate();
 
@@ -724,38 +724,30 @@ DynamicalCore::compute_uvtopmn() {
     size_t now_idx = state_.get_step() % 2;
     size_t prev_idx = (state_.get_step() + 1) % 2;
 
-    if (state_.get_step() == 0) {
-        Kokkos::parallel_for("Cauculate_uvtopmn", 1, KOKKOS_LAMBDA(const int i) {
-            d_utopmn(now_idx) =
-                real(0.25) * flex_height_coef_mid(NK2) * tempumn() * rdz() / rhobar(NK2) -
-                real(0.25) * flex_height_coef_mid(NK2) * mean_u_turb() * rdz() / rhobar(NK2) +
-                mean_u_coriolis();
-            d_vtopmn(now_idx) =
-                real(0.25) * flex_height_coef_mid(NK2) * tempvmn() * rdz() / rhobar(NK2) -
-                real(0.25) * flex_height_coef_mid(NK2) * mean_v_turb() * rdz() / rhobar(NK2) -
-                mean_v_coriolis();
+    // A restart restores the mean wind but has no previous top-wind tendency.
+    const bool ab2 = top_mean_history_ready_;
+    const auto ratio = state_.has_field("cfl_dt_ratio")
+        ? state_.get_field<0>("cfl_dt_ratio").get_device_data()
+        : Kokkos::View<Real>{};
+    Kokkos::parallel_for("UpdateTopMeanWind", 1, KOKKOS_LAMBDA(int) {
+        d_utopmn(now_idx) =
+            real(0.25) * flex_height_coef_mid(NK2) * tempumn() * rdz() / rhobar(NK2) -
+            real(0.25) * flex_height_coef_mid(NK2) * mean_u_turb() * rdz() / rhobar(NK2) +
+            mean_u_coriolis();
+        d_vtopmn(now_idx) =
+            real(0.25) * flex_height_coef_mid(NK2) * tempvmn() * rdz() / rhobar(NK2) -
+            real(0.25) * flex_height_coef_mid(NK2) * mean_v_turb() * rdz() / rhobar(NK2) -
+            mean_v_coriolis();
 
-            utopmn_new_view() = utopmn_old_view() + dt() * d_utopmn(now_idx);
-            vtopmn_new_view() = vtopmn_old_view() + dt() * d_vtopmn(now_idx);
-        });
-    }
-    else {
-        Kokkos::parallel_for("Cauculate_uvtopmn", 1, KOKKOS_LAMBDA(const int i) {
-            d_utopmn(now_idx) =
-                real(0.25) * flex_height_coef_mid(NK2) * tempumn() * rdz() / rhobar(NK2) -
-                real(0.25) * flex_height_coef_mid(NK2) * mean_u_turb() * rdz() / rhobar(NK2) +
-                mean_u_coriolis();
-            d_vtopmn(now_idx) =
-                real(0.25) * flex_height_coef_mid(NK2) * tempvmn() * rdz() / rhobar(NK2) -
-                real(0.25) * flex_height_coef_mid(NK2) * mean_v_turb() * rdz() / rhobar(NK2) -
-                mean_v_coriolis();
-
-            utopmn_new_view() = utopmn_old_view() + dt() * (real(1.5) * d_utopmn(now_idx) -
-                                                               real(0.5) * d_utopmn(prev_idx));
-            vtopmn_new_view() = vtopmn_old_view() + dt() * (real(1.5) * d_vtopmn(now_idx) -
-                                                               real(0.5) * d_vtopmn(prev_idx));
-        });
-    }
+        const Real b = ratio.data() ? real(0.5) * ratio() : real(0.5);
+        const Real du = ab2 ? (real(1) + b) * d_utopmn(now_idx) - b * d_utopmn(prev_idx)
+                            : d_utopmn(now_idx);
+        const Real dv = ab2 ? (real(1) + b) * d_vtopmn(now_idx) - b * d_vtopmn(prev_idx)
+                            : d_vtopmn(now_idx);
+        utopmn_new_view() = utopmn_old_view() + dt() * du;
+        vtopmn_new_view() = vtopmn_old_view() + dt() * dv;
+    });
+    top_mean_history_ready_ = true;
     return;
 }
 

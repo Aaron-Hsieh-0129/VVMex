@@ -41,11 +41,11 @@ public:
     WindSolver(const WindSolver&) = delete;
     WindSolver& operator=(const WindSolver&) = delete;
 
-    void solve(const Core::BoundaryConditionManager& bc_manager);
+    void solve(const Core::BoundaryConditionManager& bc_manager, Real step_fraction = real(1));
 
     void solve_w();
     void recover_cartesian_horizontal_wind(); // original solve_uv
-    void solve_generalized();
+    void solve_generalized(Real step_fraction = real(1));
     void predict_top_angular_momentum(bool coriolis, bool turbulence);
     void initialize_generalized_restart_state(bool canonical_horizontal_state = false);
 
@@ -82,6 +82,7 @@ public:
     void commit_generalized_recovered_wind(const GeneralizedWindDiagnosticFields& fields);
 
     void recover_generalized_horizontal_wind(bool initial,
+        Real step_fraction,
         bool terrain,
         GeneralizedWindDiagnosticFields& fields,
         HorizontalDiagnosticWorkspace& workspace,
@@ -89,6 +90,9 @@ public:
 
     // Public enclosing function is required by NVHPC CUDA extended lambdas.
     void initialize_generalized_solver(int nz);
+    void update_cartesian_sponge(Real step_fraction);
+    void apply_implicit_w_sponge(Core::Field<1>::ViewType drag,
+        Core::Field<3>* terrain_xi, Core::Field<3>* terrain_eta);
 
 private:
 
@@ -121,6 +125,11 @@ private:
 
     Kokkos::View<VVM::Real**> tri_tmp_;
 
+    struct CartesianSponge {
+        Core::Field<1>::ViewType drag, scale, lower, diagonal, upper, pivot, normalized_upper;
+        Real fraction = real(0);
+    } cartesian_sponge_;
+
     Core::HaloExchanger& halo_exchanger_;
 
     HorizontalEllipticSolver horizontal_elliptic_solver_;
@@ -152,7 +161,7 @@ private:
     VVM::Real mapped_inverse_dz_ = VVM::real(0.0);
     VVM::Real mapped_psi_north_ = VVM::real(0.0);
     bool mapped_initialized_ = false;
-    Real mapped_mean_nudging_fraction_ = real(0.0);
+    Real mapped_mean_nudging_tau_ = real(0.0);
 
     VVM::Real h_inv_C0_;
 

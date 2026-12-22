@@ -247,10 +247,6 @@ TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
             coefficient_cap_safety_factor_ >= real(1.0))) {
         throw std::invalid_argument("Turbulence coefficient_cap.safety_factor must be between 0 and 1.");
     }
-    if (coefficient_cap_enabled_ &&
-        grid_.geometry().kind() == Core::Geometry::GeometryKind::Cartesian) {
-        throw std::invalid_argument("The turbulence coefficient cap requires generalized dynamics.");
-    }
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
         // Allocate/upload once, outside the timestep and any graph capture.
         divergence_ = decltype(divergence_)("Turbulence horizontal divergence");
@@ -382,14 +378,20 @@ TurbulenceProcess::initialize_diffusion_bound(Core::State& state) {
     const int nx = grid_.get_local_physical_points_x();
     const int ny = grid_.get_local_physical_points_y();
     const int top_k = grid_.get_local_total_points_z() - h - 1;
-    const detail::UnitHorizontalDiffusionRate horizontal{divergence_, h, nx};
     const UnitVerticalDiffusionRate vertical{state.get_field<1>("rhobar").get_device_data(),
         state.get_field<1>("rhobar_up").get_device_data(),
         params_.flex_height_coef_mid.get_device_data(),
         params_.flex_height_coef_up.get_device_data(), rdz2_, top_k};
     Real local[2], global[2];
-    Kokkos::parallel_reduce("UnitHorizontalTurbulenceDiffusionRate",
-        Kokkos::RangePolicy<>(0, nx * ny), horizontal, Kokkos::Max<Real>(local[0]));
+    if (grid_.geometry().kind() == Core::Geometry::GeometryKind::Cartesian) {
+        local[0] = real(2) * ((grid_.get_global_points_x() > 1 ? rdx2_ : real(0)) +
+                              (grid_.get_global_points_y() > 1 ? rdy2_ : real(0)));
+    }
+    else {
+        const detail::UnitHorizontalDiffusionRate horizontal{divergence_, h, nx};
+        Kokkos::parallel_reduce("UnitHorizontalTurbulenceDiffusionRate",
+            Kokkos::RangePolicy<>(0, nx * ny), horizontal, Kokkos::Max<Real>(local[0]));
+    }
     Kokkos::parallel_reduce("UnitVerticalTurbulenceDiffusionRate",
         Kokkos::RangePolicy<>(h, top_k + 1), vertical, Kokkos::Max<Real>(local[1]));
     // Compute ranks only: IO-server ranks never enter this initialization.
@@ -642,7 +644,9 @@ TurbulenceProcess::compute_coefficients(Core::State& state, VVM::Real dt) {
     const VVM::Real vk = vk_;
     const VVM::Real ramd0s = ramd0s_;
     const VVM::Real critmn = critmn_;
-    const VVM::Real critmx = real(0.8) * deld_ * deld_ / dt;
+    const Real volume_cap = real(0.8) * deld_ * deld_ / dt;
+    const Real critmx = coefficient_cap_enabled_
+        ? std::min(volume_cap, diffusivity_cap(dt)) : volume_cap;
 
     const auto& masks = masks_;
     Kokkos::parallel_for("ShuttsGray_Coeffs",

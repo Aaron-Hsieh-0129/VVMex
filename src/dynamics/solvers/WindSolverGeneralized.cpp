@@ -13,14 +13,12 @@
 #include <cstdio>
 
 namespace VVM::Dynamics {
-namespace {
 void
-apply_implicit_w_sponge(Core::State& state,
-    const Core::Grid& grid,
-    Core::HaloExchanger& halo,
-    Core::Boundary::HorizontalBoundaryStencils* boundary,
+WindSolver::apply_implicit_w_sponge(Core::Field<1>::ViewType drag,
     Core::Field<3>* terrain_xi,
     Core::Field<3>* terrain_eta) {
+    auto& state = state_;
+    const auto& grid = grid_;
     using Core::Geometry::HorizontalLocation;
     const int h = grid.get_halo_cells(), nz = grid.get_local_total_points_z();
     const int ny = grid.get_local_total_points_y(), nx = grid.get_local_total_points_x();
@@ -29,7 +27,6 @@ apply_implicit_w_sponge(Core::State& state,
     const auto gv = geometry.device_view(HorizontalLocation::V);
     const auto inv_u = gu.inv_sqrt_g, inv_v = gv.inv_sqrt_g;
     const Real dq1 = geometry.dq1(), dq2 = geometry.dq2();
-    const auto drag = state.get_field<1>("implicit_w_dt_gamma").get_device_data();
     const auto& wf = state.get_field<3>("w");
     const auto w = wf.get_device_data();
     auto& xf = state.get_field<3>("xi_con");
@@ -45,9 +42,9 @@ apply_implicit_w_sponge(Core::State& state,
                 eta(k, j, i) -= drag(k) * inv_u(j, i) * (w(k, j, i + 1) - w(k, j, i)) / dq1;
             }
         });
-    halo.exchange_multiple_halos(std::vector<Core::Field<3>*>{&xf, &ef});
-    if (boundary) {
-        boundary->fill_contravariant_vorticity_halos(xf, ef, wf);
+    halo_exchanger_.exchange_multiple_halos(std::vector<Core::Field<3>*>{&xf, &ef});
+    if (bounded_q2_stencils_) {
+        bounded_q2_stencils_->fill_contravariant_vorticity_halos(xf, ef, wf);
     }
     if (terrain_xi) {
         const auto xt = terrain_xi->get_mutable_device_data();
@@ -70,6 +67,7 @@ apply_implicit_w_sponge(Core::State& state,
         real(-1.));
 }
 
+namespace {
 struct CovariantPotentialVolume {
     Kokkos::View<Operators::GeneralizedHorizontalWindReconstructionDeviceView> reconstruction;
     Core::Field<2>::ViewType psi, chi;
@@ -241,9 +239,7 @@ WindSolver::initialize_generalized_solver(const int nz) {
 
     if (config_.get_value<bool>("dynamics.forcings.areamn.enable", false)) {
         horizontal_wind_constraint_->prepare_physical_mean_constraint(halo_exchanger_);
-        const Real tau = config_.get_value<Real>("dynamics.forcings.areamn.uvtau", real(0.0));
-        mapped_mean_nudging_fraction_ =
-            tau == real(0.0) ? real(1.0) : config_.get_value<Real>("simulation.dt_s") / tau;
+        mapped_mean_nudging_tau_ = config_.get_value<Real>("dynamics.forcings.areamn.uvtau", real(0));
     }
 
     const auto spacing = mapped_spacing_->get_mutable_device_data();
@@ -281,7 +277,7 @@ WindSolver::predict_top_angular_momentum(bool coriolis, bool turbulence) {
 }
 
 void
-WindSolver::solve_generalized() {
+WindSolver::solve_generalized(Real step_fraction) {
     const bool initial = !mapped_initialized_;
     const bool q2_periodic =
         grid_.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Periodic;
@@ -289,6 +285,9 @@ WindSolver::solve_generalized() {
     const int nz = grid_.get_local_total_points_z();
     if (initial) {
         initialize_generalized_solver(nz);
+    }
+    if (mapped_vertical_solver_->uses_implicit_w_sponge()) {
+        mapped_vertical_solver_->set_implicit_w_step_fraction(step_fraction);
     }
 
     if (!horizontal_wind_constraint_) {
@@ -317,7 +316,7 @@ WindSolver::solve_generalized() {
         psi_out_field_,
         chi_out_field_};
 
-    recover_generalized_horizontal_wind(initial, terrain, fields, workspace, options);
+    recover_generalized_horizontal_wind(initial, step_fraction, terrain, fields, workspace, options);
 
     mapped_initialized_ = true;
 }
@@ -587,7 +586,7 @@ WindSolver::execute_generalized_wind_diagnostic(const bool initial,
         if (mapped_vertical_solver_->uses_implicit_w_sponge()) {
             after_vertical_solve = [&]() {
                 const bool terrain = params_.max_topo_idx > grid_.get_halo_cells();
-                apply_implicit_w_sponge(state_, grid_, halo_exchanger_, bounded_q2_stencils_.get(),
+                apply_implicit_w_sponge(mapped_vertical_solver_->implicit_w_drag(),
                     terrain ? mapped_terrain_xi_con_.get() : nullptr,
                     terrain ? mapped_terrain_eta_con_.get() : nullptr);
             };
@@ -653,6 +652,7 @@ WindSolver::execute_generalized_wind_diagnostic(const bool initial,
 
 void
 WindSolver::recover_generalized_horizontal_wind(const bool initial,
+    Real step_fraction,
     const bool terrain,
     GeneralizedWindDiagnosticFields& fields,
     HorizontalDiagnosticWorkspace& workspace,
@@ -688,7 +688,8 @@ WindSolver::recover_generalized_horizontal_wind(const bool initial,
 
     finalize_generalized_wind(state_.get_field<3>("u"), state_.get_field<3>("v"), terrain);
     if (config_.get_value<bool>("dynamics.forcings.areamn.enable", false)) {
-        const Real fraction = initial ? real(1.0) : mapped_mean_nudging_fraction_;
+        const Real fraction = initial || mapped_mean_nudging_tau_ == real(0)
+            ? real(1) : step_fraction * config_.get_value<Real>("simulation.dt_s") / mapped_mean_nudging_tau_;
         horizontal_wind_constraint_->nudge_physical_top_mean(state_.get_field<0>("areamn_utopmn0"),
             state_.get_field<0>("areamn_vtopmn0"),
             fraction);

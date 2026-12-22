@@ -39,6 +39,10 @@ public:
         return inverse_horizontal_scale_.data() != nullptr;
     }
 
+    // Fraction of the configured base step, independent of the previous step.
+    void set_implicit_w_step_fraction(Real fraction);
+    Core::Field<1>::ViewType implicit_w_drag() const { return active_drag_; }
+
     // Legacy physical/terrain-compatible path.
     //
     // Inputs:
@@ -79,13 +83,17 @@ public:
 
 private:
     using WorkField = Core::Field<3, Kokkos::LayoutRight>;
+    void build_factors(int first_level);
     void refresh(WorkField& field, int depth);
     void validate(const Core::Field<3>& field) const;
 
     const Core::Grid& grid_;
     Core::HaloExchanger& halo_;
     VerticalWindDiagnosticDeviceView operation_;
-    Real shift_;
+    Real shift_, inverse_dz_;
+    Real step_fraction_ = real(1);
+    int sponge_start_ = 0;
+    Core::Field<1>::ViewType rho_, flex_mid_, flex_up_, base_drag_, active_drag_;
     Core::Field<1>::ViewType inverse_horizontal_scale_;
     Kokkos::View<int**> first_air_;
     WorkField rhs_, first_, second_;

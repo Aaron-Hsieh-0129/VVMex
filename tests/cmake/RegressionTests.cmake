@@ -78,3 +78,12 @@ set_tests_properties(Verify_grid_configuration_equivalence PROPERTIES
 
 vvm_add_model_test(test_sponge_profiles
     SCRIPT check_sponge_profiles.py OUTPUT sponge_profiles LABELS regression)
+
+vvm_add_model_test(test_cartesian_variable_dt
+    SCRIPT check_cartesian_variable_dt.py OUTPUT cartesian_variable_dt LABELS regression)
+if(VVM_TEST_MULTIRANK)
+    vvm_add_model_test(test_cartesian_variable_dt_r2
+        SCRIPT check_cartesian_variable_dt.py OUTPUT cartesian_variable_dt_r2
+        LABELS regression multirank ARGS --ranks 2)
+    _vvm_set_test_resources(test_cartesian_variable_dt_r2 2)
+endif()

@@ -191,7 +191,7 @@ Copy and edit this starter grid:
 | `total_time_s` | real | *required* | Nonnegative end time in elapsed simulation seconds, including time before a restart. |
 | `dt_s` | real | *required* | Fixed time step in seconds, or the maximum step when variable stepping is enabled. Several physics frequencies must be divisible by this value. |
 | `variable_dt.enable` | boolean | off | Set to `true` to adjust the step using the global CFL estimate. Required if the `variable_dt` block is present. |
-| `variable_dt.cfl_target` | real | `0.6` | Target Courant number in (0, 1]. Ignored when disabled. |
+| `variable_dt.cfl_target` | real | `0.5` | Target Courant number in (0, 1]. Ignored when disabled. |
 | `variable_dt.max_step_increase_pct` | real | omitted | Set a percentage in (0, 100] to enable gradual growth and the explicit diffusion check. Omit for halving and doubling. |
 | `output_interval_s` | real | *required* | Positive output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
 | `idealized_test` | string | `"none"` | Selects initialization and, for the dynamics benchmarks, whether to diagnose winds. |
@@ -217,7 +217,7 @@ Copy and edit these small-run values:
 }
 ```
 
-### Variable time step for RLL runs
+### Variable time step for Cartesian and RLL runs
 
 With these settings the model can select 4, 2, 1, 0.5 or 0.25 seconds.
 Set `enable` to `false` to keep the step fixed at 4 seconds.
@@ -230,14 +230,21 @@ Set `enable` to `false` to keep the step fixed at 4 seconds.
     "dt_s": 4,
     "variable_dt": {
       "enable": true,
-      "cfl_target": 0.6
+      "cfl_target": 0.5
     }
   }
 }
 ```
 
+The default target is 0.5 when variable stepping is enabled. The controller
+uses the global maximum of the local Courant sum over active directions.
+Cartesian runs use `dx` and `dy`. RLL runs use the local zonal and meridional
+distances. Both use the local vertical spacing.
+
 Use whole seconds for `dt_s` and multiples of it for the output interval and end time.
-Leave the vertical velocity sponge off. If even `dt_s / 16` exceeds the CFL
+Set `vertical_velocity_profile` to `none` or `implicit_w`. With `implicit_w`,
+`dt_s` sets the reference damping rate. Both wind recovery and the vorticity
+update use the actual substep duration. If even `dt_s / 16` exceeds the CFL
 target, the run stops. The startup log shows the selected mode and step size.
 The `variable_dt` block takes precedence over the legacy `simulation.cfl_target`
 key. Without either setting, the step stays fixed.
@@ -245,7 +252,7 @@ key. Without either setting, the step stays fixed.
 For gradual recovery, add `"max_step_increase_pct": 5` inside `variable_dt`.
 Each step can grow by at most 5% and can shrink immediately. The controller
 lands on output and physics times. Radiation and surface coefficients
-start at time zero in all stepping modes. With gradual recovery, P3 and Noah,
+start at time zero in all stepping modes. With variable stepping, P3 and Noah,
 the first step diagnoses surface fluxes without advancing the soil. Each
 completed surface interval then advances Noah once using the time-weighted
 rain and ice flux. The next interval uses the updated fluxes.
@@ -1017,9 +1024,18 @@ continuing a run that used that profile. Both time settings are in
 
 For `implicit_w`, `explicit_w` and `sin_squared`, select `profile = "exponential"`
 and disable both vorticity drags. The first option incorporates damping into
-the vertical wind solve for a spatial RLL atmosphere. The other two use a
-vorticity tendency derived from vertical velocity. For `sin_squared`, also set
-a positive `vertical_velocity_rate_s_inv`.
+the vertical wind solve on Cartesian grids (tridiagonal or Jacobi) and in
+spatial RLL runs. It requires wind recovery and a base above the terrain.
+For `implicit_w`, let `f` increase linearly from zero at the sponge base to
+one at the highest interior vertical wind level. The rate is
+`gamma = 100 f² / ((1 + 100 f²) dt_s)`. The solver multiplies the horizontal
+part of the vertical wind equation by `1 + dt * gamma` and applies the curl
+of the same drag once before recovering horizontal winds. Set `damp_thermo`
+to `false` for vertical wind damping alone.
+
+Both `explicit_w` and `sin_squared` use a vorticity tendency derived from
+vertical velocity. For `sin_squared`, also set a positive
+`vertical_velocity_rate_s_inv`.
 
 The experimental `implicit_momentum` option also moves vertical momentum
 diffusion and surface stress into a column solve and repeats wind recovery.
@@ -1029,8 +1045,9 @@ thermal and vorticity damping. Set the fractional base with `nub` (default
 
 To damp horizontal vorticity while leaving top `zeta` and angular momentum
 free of sponge drag, set `damp_vort` to `false` and `damp_horizontal_vort`
-to `true`. The `CGR_vort` output stores the rate profile even when damping
-is disabled. The startup log reports which fields use the sponge.
+to `true`. The `CGR_vort` output describes the direct vorticity profile.
+It does not report the implicit vertical wind drag. The startup log reports
+which fields use the sponge.
 
 On a regular latitude-longitude grid, `preserve_zonal_mean_eta` applies
 `-CGR_vort * (eta - mean_x(eta))` using all physical longitudes. This
@@ -1076,6 +1093,8 @@ The following example selects exponential damping for stretched terrain.
 ### `dynamics.forcings.random_perturbation`
 
 Useful for triggering convection in otherwise smooth initial states.
+With variable steps, the model draws one perturbation per `dt_s` interval
+using the base-step index. Reducing the step preserves the forcing cadence.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1417,12 +1436,12 @@ and CLEO checkout give the same binaries byte for byte. When `seed` is missing o
 | --- | --- | --- | --- |
 | `enable_turbulence` | bool | `false` | Enables the subgrid turbulence scheme, which produces `RKM`/`RKH`. |
 | `minimum_diffusivity_m2_s` | real | `1.0` | Nonnegative floor for both RKM and RKH in m²/s, applied in active cells before upper limits. |
-| `coefficient_cap.enable` | bool | `false` | Limit explicit momentum and heat diffusivities on generalized grids, including `regular_latlon` and `affine`. |
+| `coefficient_cap.enable` | bool | `false` | Limit explicit momentum and heat diffusivities on Cartesian and generalized grids. |
 | `coefficient_cap.safety_factor` | real | `0.8` | When enabled, must be finite and strictly between 0 and 1. |
 
 The optional coefficient cap requires turbulence. Turning it off leaves the
 closure's cell-volume limit in place. The optional cap in m²/s is
-`safety_factor / (dt_s * (H + V))`, where `H` and `V` are the horizontal
+`safety_factor / (dt * (H + V))`, where `dt` is the current step and `H` and `V` are the horizontal
 and vertical unit-diffusivity rate bounds. The horizontal bound includes the
 absolute contribution of the mixed derivatives at each face. It reduces to the
 normal-difference bound when the off-diagonal inverse metric vanishes.
@@ -1547,7 +1566,7 @@ Only include fields that exist in the current state and are exercised by the run
 
 ## `performance.stability_diagnostics`
 
-Set this boolean to `true` for short regular latitude-longitude runs. It defaults
+Set this boolean to `true` for short Cartesian or regular latitude-longitude runs. It defaults
 to `false`. Each `[Stability]` line identifies the step being attempted and its
 target time. An entry like `Tmin_K=208@r6(46,0,6102)` gives the value, compute
 rank and zero-based global indices in `(k,j,i)` order. Nonfinite values take

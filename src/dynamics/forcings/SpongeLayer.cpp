@@ -62,9 +62,9 @@ SpongeLayer::SpongeLayer(const Utils::ConfigurationManager& config,
                                      "profile and both direct vorticity drags off.");
         }
         if (velocity_profile_ == VerticalVelocityProfile::ImplicitW) {
-            if (!Core::is_rll_spatial_atmosphere(config) ||
-                grid.geometry().kind() != Core::Geometry::GeometryKind::RegularLatLon) {
-                throw std::runtime_error("Implicit w sponge requires a spatial RLL atmosphere.");
+            if (grid.geometry().kind() != Core::Geometry::GeometryKind::Cartesian &&
+                !Core::is_rll_spatial_atmosphere(config)) {
+                throw std::runtime_error("Implicit w sponge requires Cartesian or a spatial RLL atmosphere.");
             }
             dynamics_vars_.clear();
         }

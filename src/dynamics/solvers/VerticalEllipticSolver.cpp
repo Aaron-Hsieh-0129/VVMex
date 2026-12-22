@@ -83,6 +83,7 @@ struct BuildGeneralizedVerticalLineFactorsFunctor {
     int halo;
     int last;
     int physical_nx;
+    int first_level;
 
     KOKKOS_INLINE_FUNCTION
     void
@@ -92,7 +93,7 @@ struct BuildGeneralizedVerticalLineFactorsFunctor {
         const int i = halo + column % physical_nx;
 
         const int bottom = first_air.data() ? first_air(j, i) : halo;
-        for (int k = bottom; k <= last; ++k) {
+        for (int k = first_level > bottom ? first_level : bottom; k <= last; ++k) {
 
             auto row =
                 operation
@@ -134,7 +135,9 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
     const Core::Field<3>* w_mask)
     : grid_(checked_grid(grid)), halo_(halo),
       operation_(make_vertical_wind_diagnostic_device_view(grid.geometry())),
-      shift_(diagonal_shift), rhs_("vertical_rhs",
+      shift_(diagonal_shift), inverse_dz_(inverse_dz), rho_(rhobar.get_device_data()),
+      flex_mid_(flex_mid.get_device_data()), flex_up_(flex_up.get_device_data()),
+      rhs_("vertical_rhs",
                                   {grid.get_local_total_points_z(),
                                       grid.get_local_total_points_y(),
                                       grid.get_local_total_points_x()}),
@@ -204,10 +207,17 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
             throw std::invalid_argument("Implicit w sponge profile extent mismatch.");
         }
         inverse_horizontal_scale_ = Core::Field<1>::ViewType("inverse_horizontal_scale", nz);
+        base_drag_ = dt_gamma->get_device_data();
+        active_drag_ = Core::Field<1>::ViewType("implicit_w_active_drag", nz);
+        Kokkos::deep_copy(active_drag_, base_drag_);
+        sponge_start_ = last + 1;
         auto scale = Kokkos::create_mirror_view(inverse_horizontal_scale_);
         for (int k = 0; k < nz; ++k) {
             if (!std::isfinite(drag(k)) || drag(k) < real(0.)) {
                 throw std::invalid_argument("Invalid implicit w sponge strength.");
+            }
+            if (drag(k) > real(0) && k < sponge_start_) {
+                sponge_start_ = k;
             }
             scale(k) = real(1.) / (real(1.) + drag(k));
         }
@@ -242,28 +252,7 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
     Kokkos::deep_copy(pivot_, real(0.0));
     Kokkos::deep_copy(upper_normalized_, real(0.0));
 
-    const BuildGeneralizedVerticalLineFactorsFunctor build_factors{operation_,
-        rhobar.get_device_data(),
-        rhobar_up.get_device_data(),
-        flex_mid.get_device_data(),
-        flex_up.get_device_data(),
-        inverse_horizontal_scale_,
-        first_air_,
-        lower_,
-        pivot_,
-        upper_normalized_,
-        inverse_dz,
-        shift_,
-        h,
-        last,
-        ni};
-
-    Kokkos::parallel_for("BuildGeneralizedVerticalLineFactors",
-        Kokkos::Experimental::require(
-            Kokkos::RangePolicy<Kokkos::DefaultExecutionSpace>(0, columns),
-            Kokkos::Experimental::WorkItemProperty::HintLightWeight),
-        build_factors);
-
+    build_factors(h);
     Kokkos::fence("Build generalized vertical line factors");
 
     // Construction-time validation only.
@@ -288,6 +277,53 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
             }
         }
     }
+}
+
+void
+VerticalEllipticSolver::build_factors(int first_level) {
+    const int h = grid_.get_halo_cells();
+    const int ni = grid_.get_local_total_points_x() - 2 * h;
+    const int columns = ni * (grid_.get_local_total_points_y() - 2 * h);
+    const int last = grid_.get_local_total_points_z() - h - 2;
+    const BuildGeneralizedVerticalLineFactorsFunctor build_factors{operation_,
+        rho_,
+        density_up_,
+        flex_mid_,
+        flex_up_,
+        inverse_horizontal_scale_,
+        first_air_,
+        lower_,
+        pivot_,
+        upper_normalized_,
+        inverse_dz_,
+        shift_,
+        h,
+        last,
+        ni,
+        first_level};
+
+    Kokkos::parallel_for("BuildGeneralizedVerticalLineFactors",
+        Kokkos::Experimental::require(
+            Kokkos::RangePolicy<Kokkos::DefaultExecutionSpace>(0, columns),
+            Kokkos::Experimental::WorkItemProperty::HintLightWeight),
+        build_factors);
+}
+
+void
+VerticalEllipticSolver::set_implicit_w_step_fraction(Real fraction) {
+    if (!uses_implicit_w_sponge() || !(fraction > real(0) && fraction <= real(1))) {
+        throw std::invalid_argument("Implicit w sponge requires a step fraction in (0, 1].");
+    }
+    if (fraction == step_fraction_) return;
+
+    const auto base = base_drag_, drag = active_drag_, scale = inverse_horizontal_scale_;
+    Kokkos::parallel_for("UpdateImplicitWSponge", base.extent_int(0), KOKKOS_LAMBDA(int k) {
+        drag(k) = fraction * base(k);
+        scale(k) = real(1) / (real(1) + drag(k));
+    });
+    // Thomas elimination proceeds upward. All rows below the sponge remain valid.
+    build_factors(sponge_start_);
+    step_fraction_ = fraction;
 }
 
 void

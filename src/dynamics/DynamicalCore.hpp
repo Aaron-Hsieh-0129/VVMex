@@ -39,7 +39,7 @@ public:
     void compute_diagnostic_fields() const;
     void compute_zeta_vertical_structure(Core::State& state) const;
     void compute_uvtopmn();
-    void compute_wind_fields();
+    void compute_wind_fields(Real step_fraction = real(1));
     // void step(Core::State& state, VVM::Real dt);
 
     void calculate_thermo_tendencies();
@@ -119,6 +119,7 @@ private:
     Core::FieldRef<1> thbar_ref_;
     Core::FieldRef<1> rhobar_ref_;
     Core::FieldRef<1> rhobar_up_ref_;
+    bool top_mean_history_ready_ = false;
     Core::FieldRef<1> d_utopmn_ref_;
     Core::FieldRef<1> d_vtopmn_ref_;
     Core::FieldRef<2> tempu_ref_;

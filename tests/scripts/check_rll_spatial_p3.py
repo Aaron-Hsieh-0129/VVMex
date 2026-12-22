@@ -175,6 +175,14 @@ def main():
         assert np.isfinite(w).all()
         assert np.any(w != original["Step0/w"][:])
         np.testing.assert_array_equal(w[-1], 0.)
+    config["simulation"]["variable_dt"] = dict(enable=True, cfl_target=4.e-5, max_step_increase_pct=5)
+    subcycled = run("implicit_w_subcycled", ["nc", "ni"], 1)
+    with h5py.File(subcycled[1]) as active, h5py.File(variable[1]) as undamped:
+        assert active["Step0/model_step"][()] == undamped["Step0/model_step"][()] == 2
+        w = active["Step0/w"][:]
+        assert np.isfinite(w).all() and np.any(w != undamped["Step0/w"][:])
+        np.testing.assert_array_equal(w[-1], 0.)
+    del config["simulation"]["variable_dt"]
     # A cold start needs fluxes immediately, but only a completed rainfall
     # interval should advance the soil. Use four base steps per Noah call.
     sponge.clear()
@@ -214,6 +222,14 @@ def main():
                 else:
                     # The first post-restart atmospheric step uses first-order time integration.
                     np.testing.assert_allclose(a, b, rtol=1.e-7, atol=1.e-6, err_msg=name)
+    # Both controllers choose two half steps here. Noah must see the same rain.
+    del config["simulation"]["variable_dt"]["max_step_increase_pct"]
+    halved = run("noah_halved", ["nc", "ni"], 4)
+    with h5py.File(surface[4]) as gradual, h5py.File(halved[4]) as binary:
+        assert binary["Step0/model_step"][()] == gradual["Step0/model_step"][()] == 8
+        for name in ("st1", "cmx", "VEN2D"):
+            np.testing.assert_allclose(binary["Step0"][name][:], gradual["Step0"][name][:],
+                                       rtol=1.e-7, atol=1.e-9, err_msg=name)
     print(f"PASS RLL spatial P3 initialization, restart and sponge selection, ranks={args.ranks}")
 
 
