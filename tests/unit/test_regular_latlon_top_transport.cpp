@@ -136,15 +136,17 @@ main(int argc, char** argv) {
                     double expected[3] = {(face(j, i, 0) - face(j, i - 1, 0)) / (-jac * dx),
                         (face(j, i, 1) - face(j - 1, i, 1)) / (-jac * dy),
                         0.};
-                    const double velocity = wm(top - 1, j, i), old = wm(top - 2, j, i);
-                    expected[2] = .5 * velocity * (q(top, j, i) + q(top - 1, j, i));
-                    if (velocity >= 0.) {
-                        expected[2] -= (velocity * (q(top, j, i) - q(top - 1, j, i)) -
-                                           std::sqrt(velocity * std::max(old, 0.)) *
-                                               (q(top - 1, j, i) - q(top - 2, j, i))) /
-                                       6.;
+                    if (!planetary) {
+                        const double velocity = wm(top - 1, j, i), old = wm(top - 2, j, i);
+                        expected[2] = .5 * velocity * (q(top, j, i) + q(top - 1, j, i));
+                        if (velocity >= 0.) {
+                            expected[2] -= (velocity * (q(top, j, i) - q(top - 1, j, i)) -
+                                               std::sqrt(velocity * std::max(old, 0.)) *
+                                                   (q(top - 1, j, i) - q(top - 2, j, i))) /
+                                           6.;
+                        }
+                        expected[2] *= ih(top);
                     }
-                    expected[2] *= ih(top);
                     for (int n = 0; n < 3; ++n) {
                         const double tolerance = 512 * std::numeric_limits<Real>::epsilon() *
                                                  std::max(1., std::abs(expected[n]));

@@ -512,7 +512,6 @@ test_deformation(
                             const Real w_at_z =
                                 distance * (weighted_w(phi_u) + weighted_w(phi_u + dq2)) /
                                 (2 * std::cos(phi_v));
-                            const Real f_at_z = real(1e-4) + real(2e-5) * phi_v;
                             const Real lower_factor =
                                 rho_up(k_top - 1) * inverse_mid(k_top) / inverse_spacing(k_top - 1);
 
@@ -520,7 +519,7 @@ test_deformation(
                                                                       z * w_at_z,
                                 real(0.5) * lower_factor * distance *
                                     (x * p + std::cos(real(0.5) * dq2) * y * q),
-                                -inverse_mid(k_top) * f_at_z * w_at_z};
+                                real(0)};
 
                             for (int n = 0; n < 3; ++n) {
                                 top_error = std::max(top_error,

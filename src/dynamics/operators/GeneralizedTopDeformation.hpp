@@ -22,7 +22,6 @@ struct TopDeformationTerms {
 //   omega1_over_rho       omega^1/rho_up at V, vertical interfaces
 //   omega2_over_rho       omega^2/rho_up at U, vertical interfaces
 //   omega3_over_rho       relative omega^3/rho at Z, wind levels
-//   f3_at_z               vertical planetary vorticity, NOT divided by rho
 //   rho, rho_up           reference density at wind/interface levels
 //   inverse_spacing_mid   inverse vertical spacing at wind levels
 //   inverse_spacing_up    inverse vertical spacing at interfaces
@@ -37,9 +36,8 @@ struct TopDeformationTerms {
 // and positive finite used densities and vertical spacings.
 //
 // Output is an unnormalized omega^3 tendency, equal to physical vertical
-// vorticity tendency in this horizontal-only coordinate. Planetary gives
-// stretching only; add planetary transport exactly once outside this
-// operator. Horizontal planetary components are not included.
+// vorticity tendency in this horizontal-only coordinate. Planetary stretching
+// cancels vertical transport of f in GeneralizedTopTransport.
 // No allocation, field mutation, launch, communication or synchronization.
 struct GeneralizedTopDeformationDeviceView {
     Core::Geometry::GeometryField2D jacobian_t, jacobian_u, jacobian_v, inv_jacobian_z;
@@ -62,12 +60,6 @@ struct GeneralizedTopDeformationDeviceView {
                 (fields.omega3_over_rho(k_top, j, i - 1) + fields.omega3_over_rho(k_top, j, i)) +
             right_w *
                 (fields.omega3_over_rho(k_top, j, i) + fields.omega3_over_rho(k_top, j, i + 1));
-
-        // rho(k_top) cancels the density normalization of planetary
-        // vorticity at this single wind level.
-        const Real planetary_stretching =
-            left_w * (fields.f3_at_z(j, i - 1) + fields.f3_at_z(j, i)) +
-            right_w * (fields.f3_at_z(j, i) + fields.f3_at_z(j, i + 1));
 
         // Average J omega at its native faces, as in the vorticity divergence.
         // This is the symmetric twisting form after cancelling the shear products.
@@ -93,7 +85,6 @@ struct GeneralizedTopDeformationDeviceView {
         result.stretching = -scale * fields.rho(k_top) * inverse_mid * relative_stretching;
         result.twisting = scale * lower_factor *
                           (omega1_sum * difference_q1 / dq1 + omega2_sum * difference_q2 / dq2);
-        result.planetary = -scale * inverse_mid * planetary_stretching;
         return result;
     }
 };

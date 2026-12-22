@@ -751,6 +751,43 @@ run_test(const std::string& path
                 }
             }
         }
+
+        // With stratified density, f/rho varies vertically even though f does not.
+        // Both signs of w must leave only the horizontal flux of f at the lid.
+        auto rho = state.get_field<1>("rhobar").get_host_data();
+        auto rho_up = state.get_field<1>("rhobar_up").get_host_data();
+        for (int k = 0; k < dims[0]; ++k) {
+            rho(k) = real(1) / (k + real(1));
+            rho_up(k) = real(1) / (k + real(1.5));
+        }
+        Kokkos::deep_copy(state.get_field<1>("rhobar").get_mutable_device_data(), rho);
+        Kokkos::deep_copy(state.get_field<1>("rhobar_up").get_mutable_device_data(), rho_up);
+        Kokkos::deep_copy(u, real(0));
+        const auto f = state.get_field<2>("f_2d").get_mutable_device_data();
+        for (int flow : {0, 1}) {
+            Kokkos::parallel_for("LidPlanetaryFlux",
+                Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {dims[1], dims[2]}),
+                KOKKOS_LAMBDA(int y, int x) {
+                    f(y, x) = Real(y);
+                    v(top, y, x) = flow * gv.inv_sqrt_g(y, x);
+                    w(top - 2, y, x) = real(0);
+                    w(top - 1, y, x) = x % 4 < 2 ? real(1) : real(-1);
+                });
+            part.set_to_zero();
+            reference.add_from_canonical_state(
+                state, grid, params, part, "zeta", Vorticity::Term::Planetary);
+            const auto actual = part.get_host_data();
+            for (int y = h; y < dims[1] - h; ++y) {
+                const Real phi = (y - h + 1 - (dims[1] - 2 * h) / 2) * dy;
+                const Real jac = real(6371220) * real(6371220) * std::cos(phi);
+                const Real expected = -flow / (jac * dy);
+                for (int x = h; x < dims[2] - h; ++x) {
+                    require(std::abs(actual(top, y, x) - expected) <=
+                                128 * std::numeric_limits<Real>::epsilon() * std::abs(expected),
+                        "top planetary tendency must equal the horizontal flux divergence alone");
+                }
+            }
+        }
     }
 
     std::cout << "PASS: RLL tendency evaluation preserves prognostic state; "

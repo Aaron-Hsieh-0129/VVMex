@@ -28,7 +28,7 @@ struct TopTransportTerms {
 // Horizontal transport is -1/J * partial_a(J rho u^a q), a = 1,2.
 // q is omega^3/rho or f^3/rho, selected by planetary. The result is an
 // unnormalized omega^3 tendency. Do not divide the result by rho again.
-// Planetary stretching belongs to GeneralizedTopDeformation, not here.
+// Only horizontal transport contributes to the top planetary tendency.
 //
 // Scope: z-independent horizontal mapping, unchanged physical z, uniform
 // computational dq1/dq2, existing CVVM/VVM staggering, and w(top)=0.
@@ -39,7 +39,7 @@ struct TopTransportTerms {
 // data at top-2..top and interface data at top-2..top-1, positive finite
 // densities/Jacobians/spacings, and the rigid-lid boundary condition.
 // No data above top are read. The vertical lid flux is identically zero;
-// transport through the LOWER face of the top cell is retained.
+// transport of relative vorticity through the lower face is retained.
 //
 // No allocation, input mutation, launch, communication or synchronization.
 struct GeneralizedTopTransportDeviceView {
@@ -113,6 +113,12 @@ struct GeneralizedTopTransportDeviceView {
         result.q2 =
             -(face(fields, top, j, i, 1, planetary) - face(fields, top, j - 1, i, 1, planetary)) /
             (jacobian_z(j, i) * dq2);
+
+        // f is independent of z. Cancel -d_z(w f) + f d_z(w) analytically
+        // before the one-sided reconstruction can act on the gradient of f/rho.
+        if (planetary) {
+            return result;
+        }
 
         // -[F_lid - F_lower]/dz = +F_lower/dz, because F_lid=0.
         // At the lower face, negative flow uses the centered branch of

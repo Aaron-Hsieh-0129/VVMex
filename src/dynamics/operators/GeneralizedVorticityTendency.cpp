@@ -247,12 +247,10 @@ struct TopTendencyFunctor {
             value = t.q1 + t.q2 + t.vertical;
         }
 
-        if constexpr (SelectedTerm != Term::Transport) {
+        if constexpr (SelectedTerm == Term::Stretching || SelectedTerm == Term::Twisting) {
             const auto t = deformation.calculate_at_z(fields, k, j, i);
 
-            value += SelectedTerm == Term::Stretching ? t.stretching
-                     : SelectedTerm == Term::Twisting ? t.twisting
-                                                      : t.planetary;
+            value += SelectedTerm == Term::Stretching ? t.stretching : t.twisting;
         }
 
         output(k, j, i) += value;
