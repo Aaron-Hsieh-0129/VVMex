@@ -40,8 +40,11 @@ HorizontalBoundaryStencils::fill_free_slip_zeta_halos(Field<3>& zeta,
         }
         const int wall = side == 0 ? h - 1 : ny - h - 1;
         const int dir = side == 0 ? -1 : 1;
+        // Keep metric views in kernel arguments during CUDA graph capture.
         Kokkos::parallel_for("FreeSlipWallCurl",
-            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, h + side, nx}),
+            Kokkos::Experimental::require(
+                Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, h + side, nx}),
+                Kokkos::Experimental::WorkItemProperty::HintLightWeight),
             KOKKOS_LAMBDA(int k, int d, int i) {
                 // J zeta = d_lambda(v_cov) - d_phi(g11 u^1). Only u^1 is even.
                 if (d == 0) {
@@ -81,7 +84,9 @@ HorizontalBoundaryStencils::fill_rll_eta_halos(Field<3>& eta,
             continue;
         }
         Kokkos::parallel_for("FreeSlipWallEta",
-            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, h, nx}),
+            Kokkos::Experimental::require(
+                Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, h, nx}),
+                Kokkos::Experimental::WorkItemProperty::HintLightWeight),
             KOKKOS_LAMBDA(int k, int d, int i) {
                 const int out = side == 0 ? h - 1 - d : ny - h + d;
                 const int in = side == 0 ? h + d : ny - h - 1 - d;
