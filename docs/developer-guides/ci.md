@@ -383,9 +383,9 @@ machine's `Python3_EXECUTABLE` preset entry before running CI. On gaia-ntu:
 /data/Aaron/miniconda3/bin/python3.14 -m pip install --require-hashes -r tools/ci/requirements.txt
 ```
 
-CLEO imports matplotlib while preparing its inputs even when figures are
-disabled. Both gaia-ntu presets pin the same Python interpreter so CTest uses
-the environment where these dependencies were installed.
+Both gaia-ntu presets use the same Python interpreter. The CLEO checkout
+fetched by CMake only needs Matplotlib for `--save-figures`. An unpatched
+external CLEO checkout may also require it for input generation.
 
 Python dependencies are locked with versions and hashes in the requirements
 files. Edit the corresponding `.in` file, then regenerate using Python 3.12:

@@ -14,6 +14,7 @@ Usage:
 """
 
 import argparse
+import importlib.util
 import json
 import re
 import secrets
@@ -210,7 +211,7 @@ def write_grid(paths: dict, grid: dict, figures, figpath: Path) -> None:
     geninitconds.generate_gridbox_boundaries(
         str(paths["grid"]), grid["zgrid"], grid["xgrid"], grid["ygrid"],
         str(paths["constants"]), isprintinfo=True, isfigures=figures,
-        savefigpath=str(figpath))
+        savefigpath=figpath)
 
 
 def compute_nsupers(paths: dict, s: dict) -> dict:
@@ -245,7 +246,7 @@ def write_initsupers(paths: dict, s: dict, nsupers: dict, figures, figpath: Path
         initattrsgen, str(paths["initsupers"]), str(paths["config"]),
         str(paths["constants"]), str(paths["grid"]), nsupers,
         np.sum(s["scalefacs"]), numconc_tolerance=s["numconc_tolerance"],
-        isprintinfo=True, isfigures=figures, savefigpath=str(figpath), gbxs2plt=[0])
+        isprintinfo=True, isfigures=figures, savefigpath=figpath, gbxs2plt=[0])
 
 
 def report_domain_totals(paths: dict) -> None:
@@ -293,6 +294,8 @@ def parse_args():
 
 def main():
     args = parse_args()
+    if args.save_figures and importlib.util.find_spec("matplotlib") is None:
+        die("--save-figures requires Matplotlib")
     config_path = args.config.resolve()
     try:
         text = config_path.read_text()
