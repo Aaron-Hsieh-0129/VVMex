@@ -137,6 +137,18 @@ def main():
                                        rtol=1.e-10, atol=1.e-13, err_msg=name)
 
     sponge.clear()
+    config["simulation"]["variable_dt"] = {"enable": True, "cfl_target": 4.e-5,
+                                            "max_step_increase_pct": 5}
+    variable = run("variable_dt", ["nc", "ni"], 1)
+    sponge.update(enable=False, vertical_velocity_profile="implicit_w")
+    disabled = run("variable_dt_disabled_sponge", ["nc", "ni"], 1)
+    with h5py.File(variable[1]) as original, h5py.File(disabled[1]) as inactive:
+        assert original["Step0/model_step"][()] > 1
+        for name in "model_step u v w th xi eta zeta".split():
+            np.testing.assert_allclose(inactive["Step0"][name][()], original["Step0"][name][()],
+                                       rtol=1.e-10, atol=1.e-13, err_msg=name)
+    del config["simulation"]["variable_dt"]
+
     sponge.update(enable=True, vertical_velocity_profile="implicit_w", profile="exponential",
                   sponge_layer_base=6000., damp_vort=False, damp_horizontal_vort=False,
                   damp_thermo=False)

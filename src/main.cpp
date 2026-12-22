@@ -25,6 +25,7 @@
 #include "core/Parameters.hpp"
 #include "core/state/State.hpp"
 #include "core/configuration/ModelConfigurationValidation.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include "io/bp5/Bp5HistoryWriter.hpp"
 #include "io/history/HistoryWriter.hpp"
 #include "io/history/LegacyHistoryWriter.hpp"
@@ -554,9 +555,8 @@ run_vvm(int argc, char* argv[], int world_rank, int world_size) {
         if (variable_dt) {
             if (!(target > 0 && target <= 1) ||
                 grid.geometry().kind() != VVM::Core::Geometry::GeometryKind::RegularLatLon ||
-                config.get_value<std::string>(
-                    "dynamics.forcings.sponge_layer.vertical_velocity_profile",
-                    "none") != "none" ||
+                VVM::Core::vertical_velocity_profile(config) !=
+                    VVM::Core::VerticalVelocityProfile::None ||
                 std::fmod(total_time, dt) != 0 || std::fmod(output_interval, dt) != 0 ||
                 std::floor(dt) != dt || VVM::Real(total_time - dt / 16) == VVM::Real(total_time)) {
                 throw std::invalid_argument(
