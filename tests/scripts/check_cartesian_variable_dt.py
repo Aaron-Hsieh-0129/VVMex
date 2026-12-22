@@ -124,7 +124,7 @@ def main():
     for tag, start in (("inertial", 0), ("resumed", 4)):
         data, log = run(tag, options, True)
         changes = {float(t): float(dt) for t, dt in re.findall(r"\[CFL\] t=(\S+) dt=(\S+)", log)}
-        t, previous = start, None
+        t, previous, old_rhs = start, None, None
         for _ in range(3):
             if t in changes:
                 dt = changes[t]
