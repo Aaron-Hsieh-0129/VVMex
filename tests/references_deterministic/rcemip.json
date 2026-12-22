@@ -225,10 +225,10 @@
  },
  "Step0/precip_liq_surf_mass": {
   "digest_dtype": "float32",
-  "max": 4.59336678731042e-17,
-  "mean": 3.1150762175228e-22,
+  "max": 1.1644526022921155e-12,
+  "mean": 8.846763209845027e-18,
   "min": 0.0,
-  "sha256": "bbe60552fbc8ed87544f4f5a328391d2dd82f45800058d4857edf31267e71c8d",
+  "sha256": "336709c5781f8643c6b58b1697aba9e21c3b198f9400a7cacef67544f02ae9cd",
   "shape": [
    384,
    384
