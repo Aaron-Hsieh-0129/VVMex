@@ -832,6 +832,7 @@ Utils::RestartTimePolicy
 Initializer::restart_time_policy() const {
     Utils::RestartTimePolicy policy;
     policy.dt_s = static_cast<double>(config_.get_value<VVM::Real>("simulation.dt_s"));
+    policy.variable_dt = config_.get_value<bool>("simulation.variable_dt.enable", false);
     policy.has_legacy_time = config_.has_key("restart.legacy_time_s");
     if (policy.has_legacy_time) {
         policy.legacy_time_s = config_.get_value<double>("restart.legacy_time_s");

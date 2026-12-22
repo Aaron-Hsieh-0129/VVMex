@@ -361,13 +361,23 @@ TurbulenceProcess::initialize(Core::State& state) {
 
     init_boundary_masks(state);
     if (coefficient_cap_enabled_) {
-        initialize_coefficient_cap(state);
+        initialize_diffusion_bound(state);
     }
     return;
 }
 
+Real
+TurbulenceProcess::prepare_diffusion_step(Core::State& state, Real dt) {
+    if (!coefficient_cap_enabled_) {
+        initialize_diffusion_bound(state);
+    }
+    // Seed the first prediction from initialized winds, before the first physics step.
+    compute_coefficients(state, dt);
+    return unit_diffusion_rate_bound_;
+}
+
 void
-TurbulenceProcess::initialize_coefficient_cap(Core::State& state) {
+TurbulenceProcess::initialize_diffusion_bound(Core::State& state) {
     const int h = grid_.get_halo_cells();
     const int nx = grid_.get_local_physical_points_x();
     const int ny = grid_.get_local_physical_points_y();
@@ -399,7 +409,7 @@ TurbulenceProcess::initialize_coefficient_cap(Core::State& state) {
         unit_diffusion_rate_bound_ <= real(0.0)) {
         throw std::runtime_error("Invalid geometry or reference profiles for turbulence coefficient cap.");
     }
-    if (grid_.get_mpi_rank() == 0) {
+    if (coefficient_cap_enabled_ && grid_.get_mpi_rank() == 0) {
         const Real dt = params_.get_value_host(params_.dt);
         std::cout << "[Turbulence] Coefficient cap enabled: safety_factor="
                   << coefficient_cap_safety_factor_ << " horizontal_unit_rate=" << global[0]

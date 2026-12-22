@@ -244,6 +244,21 @@ void LandProcess::prepare_static_data() {
     );
 }
 
+void LandProcess::accumulate_precipitation(Real dt, Real interval) {
+    if (!m_interval_precip.data()) {
+        m_interval_precip = view_2d_ll("land_interval_precip", m_nx, m_ny);
+    }
+    const auto rain = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_device_data();
+    const auto ice = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
+    const auto weight = dt / interval;
+    Kokkos::parallel_for("LandPrecipitation",
+        Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {m_nx, m_ny}),
+        KOKKOS_CLASS_LAMBDA(int i, int j) {
+            const int x = i + m_halo_x, y = j + m_halo_y;
+            m_interval_precip(i,j) += (rain(y,x) + ice(y,x)) * weight;
+        });
+}
+
 void LandProcess::preprocessing_and_packing() {
     auto& u_v  = u_ref_.get(state_, "u").get_device_data();
     auto& v_v  = v_ref_.get(state_, "v").get_device_data();
@@ -280,7 +295,12 @@ void LandProcess::preprocessing_and_packing() {
             m_swdn(i,j) = swdn_sfc_v(vj, vi);
             m_swnet(i,j) = swdn_sfc_v(vj, vi) - swup_sfc_v(vj, vi);
             m_lwdn(i,j) = lwdn_sfc_v(vj, vi);
-            m_prcp(i,j) = precip_liq_surf_2d(vj, vi) + precip_ice_surf_2d(vj, vi);
+            if (m_interval_precip.data()) {
+                m_prcp(i,j) = m_interval_precip(i,j);
+                m_interval_precip(i,j) = 0;
+            } else {
+                m_prcp(i,j) = precip_liq_surf_2d(vj, vi) + precip_ice_surf_2d(vj, vi);
+            }
 
             /*
             m_t1(i, j) = 299.644;
@@ -396,6 +416,7 @@ void LandProcess::run(VVM::Real dt) {
 
 void LandProcess::finalize() {
     unregister_openacc();
+    m_interval_precip = {};
     m_islimsk = {}; m_vegtype = {}; m_soiltype = {}; m_slopetype = {};
     m_zorl = {}; m_cmx = {}; m_chx = {}; m_t1 = {}; m_q1 = {}; m_u1 = {}; m_v1 = {};
     m_ps = {}; m_prsl1 = {}; m_prcp = {}; m_swdn = {}; m_lwdn = {}; m_swnet = {};

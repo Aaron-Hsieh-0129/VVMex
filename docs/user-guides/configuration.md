@@ -192,6 +192,7 @@ Copy and edit this starter grid:
 | `dt_s` | real | *required* | Fixed time step in seconds, or the maximum step when variable stepping is enabled. Several physics frequencies must be divisible by this value. |
 | `variable_dt.enable` | boolean | off | Set to `true` to adjust the step using the global CFL estimate. Required if the `variable_dt` block is present. |
 | `variable_dt.cfl_target` | real | `0.6` | Target Courant number in (0, 1]. Ignored when disabled. |
+| `variable_dt.max_step_increase_pct` | real | omitted | Set a percentage in (0, 100] to enable gradual growth and the explicit diffusion check. Omit for halving and doubling. |
 | `output_interval_s` | real | *required* | Positive output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
 | `idealized_test` | string | `"none"` | Selects initialization and, for the dynamics benchmarks, whether to diagnose winds. |
 
@@ -216,7 +217,7 @@ Copy and edit these small-run values:
 }
 ```
 
-### Variable time step for cold-start RLL runs
+### Variable time step for RLL runs
 
 With these settings the model can select 4, 2, 1, 0.5 or 0.25 seconds.
 Set `enable` to `false` to keep the step fixed at 4 seconds.
@@ -240,6 +241,19 @@ Leave the vertical velocity sponge off. If even `dt_s / 16` exceeds the CFL
 target, the run stops. The startup log shows the selected mode and step size.
 The `variable_dt` block takes precedence over the legacy `simulation.cfl_target`
 key. Without either setting, the step stays fixed.
+
+For gradual recovery, add `"max_step_increase_pct": 5` inside `variable_dt`.
+Each step can grow by at most 5% and can shrink immediately. The controller
+lands on output and physics times. Radiation and surface coefficients
+start at time zero. With P3 and Noah, the land model receives the time-weighted
+rain and ice flux at the end of each surface interval. Other stepping modes
+retain the legacy surface schedule.
+
+With turbulence enabled, the controller also limits the estimated explicit
+diffusion number to 0.9 using the mesh and density bound and the largest
+Km or Kh. It uses the initial winds for the first estimate and the last
+computed coefficients thereafter. Keep `physics.turbulence.coefficient_cap`
+enabled for protection against increases within the current step.
 
 ## `initial_conditions`
 
@@ -441,6 +455,7 @@ Whether the model initializes prognostic fields from an existing output file.
 | `legacy_time_s` | real | *(none)* | Elapsed simulation seconds to resume from, for a file that stores no clock of its own. Explicit opt-in; warns when used. |
 | `allow_filename_time_fallback` | bool | `false` | Restores the old behaviour of deriving the restart time from the digits in the file name (`index * file_interval_s`). Warns loudly when enabled. |
 | `file_interval_s` | real | `3600.0` | Seconds represented by one numbered output index. Consulted only when `allow_filename_time_fallback` is true. |
+| `previous_dt_s` | real | required for a nonzero gradual restart | Last completed step in seconds at the checkpoint. Read it from the previous run's CFL log. |
 | `ignore_stored_step` | bool | `false` | Discard the `model_step` stored in the file and re-derive the step from `simulation.dt_s`. Use when `dt` was deliberately changed on restart. |
 | `step_index` | int | `-1` | **BP5 only.** Which ADIOS2 step of the `.bp` dataset to resume from; `-1` is the last one written. An `.h5` file holds a single time, so this key has no meaning there. |
 | `variables_to_read.1d`, `.2d`, `.3d` | list | empty | Extra registered fields to restore, in addition to the inferred state. |
@@ -495,7 +510,12 @@ By default the simulation clock comes from metadata stored **inside** the restar
 | `model_time_s` | Elapsed simulation time in seconds (`double`). |
 | `model_step` | Exact integration-step count (64-bit integer). |
 
-The model tries, in order:
+Gradual RLL restarts require both clock fields, an output boundary, and a Noah
+update boundary when Noah is active. Keep the original `dt_s` ceiling, set
+`restart.previous_dt_s`, and leave `ignore_stored_step` off. The model checks
+elapsed time against the minimum and maximum possible steps.
+
+Fixed-step runs use the following order.
 
 1. Stored time and stored step. They are cross-checked against `simulation.dt_s`; if `time` and `step * dt` disagree by more than a serialization tolerance the run stops and prints both values, the configured `dt`, the expected time and the source file. Neither value is silently preferred.
 2. Stored time alone, with `step = round(time / dt)`.

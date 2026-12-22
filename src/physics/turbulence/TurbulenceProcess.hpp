@@ -101,6 +101,8 @@ public:
 
     void compute_coefficients(Core::State& state, VVM::Real dt);
 
+    Real prepare_diffusion_step(Core::State& state, Real dt);
+
     // Uniform Km/Kh ceiling for the opt-in generalized explicit-diffusion limiter.
     // Requires initialize(); returns infinity when the limiter is disabled.
     VVM::Real diffusivity_cap(VVM::Real dt) const;
@@ -178,7 +180,7 @@ private:
     bool implicit_momentum_sponge_ = false;
     VVM::Real coefficient_cap_safety_factor_ = real(0.8);
     VVM::Real unit_diffusion_rate_bound_ = real(0.0);
-    void initialize_coefficient_cap(Core::State& state);
+    void initialize_diffusion_bound(Core::State& state);
 
     // Immutable operators live on the device. Diffusion kernels capture
     // their handles instead of six complete staggered geometry objects.

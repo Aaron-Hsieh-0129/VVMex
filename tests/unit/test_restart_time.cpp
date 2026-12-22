@@ -465,6 +465,15 @@ test_parse_trailing_file_index() {
 
 int
 main() {
+    auto variable = policy_with_dt(4);
+    variable.variable_dt = true;
+    const auto resumed = resolve_restart_time(time_and_step(54000, 40172), variable, "run.h5");
+    check(resumed.ok && resumed.time_s == 54000 && resumed.step == 40172,
+        "preserve adaptive time and integration count independently");
+    for (auto meta : {time_only(54000), step_only(40172), time_and_step(54000, 2000),
+             time_and_step(54000, 300000), time_and_step(0, 1)}) {
+        check(!resolve_restart_time(meta, variable, "run.h5").ok, "invalid adaptive metadata");
+    }
     test_time_and_step();
     test_time_without_step();
     test_step_without_time();

@@ -1,5 +1,6 @@
 #include "Model.hpp"
 #include "physics/cleo/VVM_cleo_process_interface.hpp"
+#include "utils/AdaptiveTimeStep.hpp"
 #include "utils/ProcessScheduling.hpp"
 #include "utils/Timer.hpp"
 
@@ -373,6 +374,18 @@ Model::ensure_field_cache() {
     field_cache_ready_ = true;
 }
 
+double
+Model::next_physics_time(double time, double base) const {
+    return Utils::next_physics_time(time, base, radiation_ ? rad_freq_in_steps_ : 0,
+        enable_surface_process_ ? surface_process_steps_ : 0);
+}
+
+Real
+Model::enable_gradual_steps(Real dt) {
+    gradual_steps_ = true;
+    return turbulence_ ? turbulence_->prepare_diffusion_step(state_, dt) : real(0);
+}
+
 void
 Model::run_step(VVM::Real dt) {
     ensure_field_cache();
@@ -477,29 +490,25 @@ Model::run_step(VVM::Real dt) {
 
     // Surface process (sea/land/ice)
     if (enable_surface_process_) {
-        // FIXME: (surface-scheduling): this is the v1.0.0 schedule, kept on purpose
-        // so results stay reproducible for the paper under review. It is wrong:
-        // it fires at 1, N+1, 2N+1, ... and skips step 0 for N of 24 and 120, so
-        // the first step runs with zero surface fluxes -- calculate_tendencies()
-        // below reads sfc_flux_*, and compute_coefficients() is their only writer.
-        //
-        // The fix is to swap this one line for
-        //     Utils::is_process_step(current_step, surface_process_steps_)
-        // which gives 0, N, 2N, ... and matches radiation above. It changes every
-        // surface case's answers, so regenerate tests/references/ in the same
-        // commit (check_output.py --update). See utils/ProcessScheduling.hpp.
-        // So do this in the furture:
-        // const bool is_compute_step = Utils::is_process_step(current_step, surface_process_steps_);
+        // Gradual stepping aligns surface and radiation from t=0. The legacy
+        // phase forces a one-base-step gap that prevents slow growth back to dt_s.
+        // Keep the v1.0.0 phase for existing runs (see ProcessScheduling.hpp).
         const bool is_compute_step =
-            physics_tick && Utils::is_legacy_surface_compute_step(current_step, surface_process_steps_);
+            physics_tick &&
+            (gradual_steps_
+                    ? Utils::is_process_step(current_step, surface_process_steps_)
+                    : Utils::is_legacy_surface_compute_step(current_step, surface_process_steps_));
+        const bool integrate_rain = gradual_steps_ && land_ && p3_;
+        if (integrate_rain) {
+            land_->accumulate_precipitation(dt, surface_process_s_);
+        }
+        if (land_ && (integrate_rain ? std::fmod(current_time + dt, surface_process_s_) == 0
+                                     : is_compute_step)) {
+            VVM::Utils::Timer timer("land");
+            land_->run(surface_process_s_);
+        }
         if (is_compute_step) {
             // NOTE: Even the configuration specified tco_ocean model which is not from surface_, surface_ stil calculates surface friction for xi and eta.
-            // note that the dt for land module should be calling time step because the soil T needs to be updated
-            if (land_) {
-                VVM::Utils::Timer timer("land");
-                land_->run(surface_process_s_);
-            }
-
             {
                 VVM::Utils::Timer timer("surface");
                 surface_->compute_coefficients(state_);
