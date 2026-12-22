@@ -8,7 +8,7 @@
 
 namespace VVM::Dynamics {
 
-// A symmetric geometric V-cycle for the paired, bounded regular-latlon solve.
+// A symmetric geometric V-cycle for periodic Cartesian and bounded regular-latlon grids.
 // Corrections have homogeneous boundary data even when the physical walls do not.
 struct HorizontalMultigrid {
     using Field = Core::Field<2>;
@@ -37,27 +37,33 @@ struct HorizontalMultigrid {
 
     struct Tile {
         int h, nx, ny, x0, y0, global_y;
-        bool local;
+        bool local, periodic_y;
+
+        KOKKOS_INLINE_FUNCTION int
+        wrap(int index, int size) const {
+            return index < h ? index + size : (index >= h + size ? index - size : index);
+        }
 
         KOKKOS_INLINE_FUNCTION Real
         read(const Views& v, int k, int j, int i) const {
-            const int y = y0 + j - h;
-            // Psi sits on positive faces. Chi sits at centers and reflects at walls.
-            if (k == 0 && (y < 0 || y >= global_y - 1)) {
-                return real(0);
-            }
-            if (y < 0) {
-                ++j;
-            }
-            if (y >= global_y) {
-                --j;
-            }
-            if (local) {
-                if (i < h) {
-                    i += nx;
+            if (!periodic_y) {
+                const int y = y0 + j - h;
+                // Psi sits on positive faces. Chi sits at centers and reflects at walls.
+                if (k == 0 && (y < 0 || y >= global_y - 1)) {
+                    return real(0);
                 }
-                if (i >= h + nx) {
-                    i -= nx;
+                if (y < 0) {
+                    ++j;
+                }
+                if (y >= global_y) {
+                    --j;
+                }
+            }
+            // Distributed levels already have periodic faces and corners in their halos.
+            if (local) {
+                i = wrap(i, nx);
+                if (periodic_y) {
+                    j = wrap(j, ny);
                 }
             }
             return v(k, j, i);
@@ -92,7 +98,8 @@ struct HorizontalMultigrid {
               replicated ? 0 : grid.get_local_physical_start_x() / scale,
               replicated ? 0 : grid.get_local_physical_start_y() / scale,
               grid.get_global_points_y() / scale,
-              replicated || grid.get_mpi_size() == 1},
+              replicated || grid.get_mpi_size() == 1,
+              grid.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Periodic},
           cells({tile.h, tile.h}, {tile.h + tile.ny, tile.h + tile.nx}),
           rhs(tile.ny + 2 * tile.h, tile.nx + 2 * tile.h),
           first(tile.ny + 2 * tile.h, tile.nx + 2 * tile.h),
@@ -103,12 +110,19 @@ struct HorizontalMultigrid {
         for (int j = 0; j < tile.ny; ++j) {
             const int y = tile.y0 + j;
             for (int k = 0; k < 2; ++k) {
-                const double lat =
-                    geom.regular_lat_lon.latitude_south_edge + (y + (k ? 0.5 : 1.0)) * dy;
                 auto& a = host(j, k);
-                a.x = real(ratio * ratio / std::cos(lat));
-                a.south = k && y == 0 ? real(0) : real(std::cos(lat - 0.5 * dy));
-                a.north = k && y == tile.global_y - 1 ? real(0) : real(std::cos(lat + 0.5 * dy));
+                if (geom.kind == Core::Geometry::GeometryKind::Cartesian) {
+                    // -L scaled by dy^2 has the same coefficients on both staggered grids.
+                    a.x = real(ratio * ratio);
+                    a.south = a.north = real(1);
+                }
+                else {
+                    const double lat =
+                        geom.regular_lat_lon.latitude_south_edge + (y + (k ? 0.5 : 1.0)) * dy;
+                    a.x = real(ratio * ratio / std::cos(lat));
+                    a.south = k && y == 0 ? real(0) : real(std::cos(lat - 0.5 * dy));
+                    a.north = k && y == tile.global_y - 1 ? real(0) : real(std::cos(lat + 0.5 * dy));
+                }
                 a.inverse = real(1) / (2 * a.x + a.south + a.north);
             }
         }
@@ -166,7 +180,7 @@ struct HorizontalMultigrid {
         const auto src = u->views(), dst = tmp->views(), b = rhs.views();
         Kokkos::parallel_for("HorizontalMGSweep", cells, KOKKOS_LAMBDA(int j, int i) {
             for (int k = 0; k < 2; ++k) {
-                if (k == 0 && t.y0 + j - t.h == t.global_y - 1) {
+                if (!t.periodic_y && k == 0 && t.y0 + j - t.h == t.global_y - 1) {
                     dst(k, j, i) = real(0);
                     continue;
                 }
@@ -187,7 +201,7 @@ struct HorizontalMultigrid {
     }
 
     // P^T with linear, periodic x interpolation. The usual 1/4 factor
-    // cancels the change of scale in the rediscretized -J L * dlat^2.
+    // cancels the change of scale in the rediscretized -J L * dq2^2.
     void
     restrict_residual() {
         exchange(*tmp);

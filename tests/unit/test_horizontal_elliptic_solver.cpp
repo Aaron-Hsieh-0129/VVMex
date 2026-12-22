@@ -656,16 +656,20 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
     const Real offset =
         grid.geometry().kind() == GeometryKind::RegularLatLon ? real(1e-13) : real(1e-7);
     Kokkos::parallel_for("PCGManufacturedRHS", interior, KOKKOS_LAMBDA(int j, int i) {
-        f(j, i) = op.calculate_jacobian_weighted_at_z(z, j, i) / op.jacobian_z(j, i);
+        f(j, i) = op.calculate_jacobian_weighted_at_z(z, j, i) / op.jacobian_z(j, i) +
+                  (walls ? real(0) : offset);
         g(j, i) = op.calculate_jacobian_weighted_at_t(t, j, i) / op.jacobian_t(j, i) + offset;
     });
     Kokkos::deep_copy(chi.get_mutable_device_data(), real(17));
-    if (walls) {
-        solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
-    }
-    else {
-        solver.solve_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
-    }
+    const auto solve_pair = [&]() {
+        if (walls) {
+            solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
+        }
+        else {
+            solver.solve_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
+        }
+    };
+    solve_pair();
 
     double area = 0, integral = 0;
     Kokkos::parallel_reduce("PCGExactGauge",
@@ -692,26 +696,26 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
     }
 
     if (multigrid) {
-        // Reuse the hierarchy with the same streamfunction and a different
-        // Neumann source. Its constant part must not enter a coarse solve.
-        Kokkos::parallel_for("PCGChangeNeumannRHS", interior, KOKKOS_LAMBDA(int j, int i) {
+        // Reuse the hierarchy with a different chi source. Its constant
+        // part must not enter a coarse solve on either grid.
+        Kokkos::parallel_for("PCGChangeChiRHS", interior, KOKKOS_LAMBDA(int j, int i) {
             g(j, i) = real(3) * offset - g(j, i);
         });
         options.diagonal_shift = real(119523.33164131649);
         options.cuda_graph_multigrid = true;
-        solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, psi, rhs_t, chi, options);
+        solve_pair();
         const auto repeated_z = psi.get_host_data(), repeated_t = chi.get_host_data();
         for (int j = h; j < ny - h; ++j) {
             for (int i = h; i < nx - h; ++i) {
                 check(std::abs(repeated_z(j, i) - expected_z(j, i)) < tolerance,
                     "PCG streamfunction depended on the Jacobi shift");
                 check(std::abs(repeated_t(j, i) + expected_t(j, i) - mean) < tolerance,
-                    "Multigrid failed to recover a changed Neumann source");
+                    "Multigrid failed to recover a changed chi source");
             }
         }
     }
 
-    // Multigrid is specific to the paired free-slip problem.
+    // Multigrid is specific to the paired solve.
     options.multigrid = false;
     // The converged warm start must also satisfy the independent scalar solve.
     options.iterations = 1;
@@ -746,8 +750,12 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
 void
 run_tests(Grid& grid, HaloExchanger& halo_exchanger) {
     HorizontalEllipticSolver solver(grid, halo_exchanger);
-    if (grid.geometry().kind() == GeometryKind::RegularLatLon &&
-        grid.horizontal_specification().topology.q2 == HorizontalEdgeTopology::Bounded) {
+    const auto& topology = grid.horizontal_specification().topology;
+    if ((grid.geometry().kind() == GeometryKind::RegularLatLon &&
+            topology.q2 == HorizontalEdgeTopology::Bounded) ||
+        (grid.geometry().kind() == GeometryKind::Cartesian &&
+            topology.q1 == HorizontalEdgeTopology::Periodic &&
+            topology.q2 == HorizontalEdgeTopology::Periodic)) {
         test_pcg(grid, halo_exchanger, solver, true);
     }
     test_pcg(grid, halo_exchanger, solver, false);

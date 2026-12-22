@@ -299,7 +299,7 @@ struct HorizontalPcgWorkspace {
         const auto r = norms[slot];
         const auto a = rows;
         const auto dy = grid.geometry().dq2();
-        // The Neumann operator has a constant null space. Even roundoff in
+        // Periodic and Neumann operators have a constant null space. Even roundoff in
         // the mean of the residual can be amplified by the coarse solve.
         // Apply the projection on both sides of the V-cycle and use the
         // same projected residual in r^T z. SumR shares the PCG reduction.
@@ -456,9 +456,15 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
     }
     auto& work = *pcg_;
     if (options.multigrid) {
-        if (kind != GeometryKind::RegularLatLon || !free_slip || !z || !t) {
+        const auto& topology = grid_.horizontal_specification().topology;
+        const bool periodic_cartesian = kind == GeometryKind::Cartesian && !free_slip &&
+            topology.q1 == Core::HorizontalEdgeTopology::Periodic &&
+            topology.q2 == Core::HorizontalEdgeTopology::Periodic;
+        const bool channel = kind == GeometryKind::RegularLatLon && free_slip;
+        if (!z || !t || !(periodic_cartesian || channel)) {
             throw std::invalid_argument(
-                "Horizontal multigrid requires the paired free-slip regular_latlon solve.");
+                "Horizontal multigrid requires a paired solve on a doubly periodic Cartesian "
+                "grid or a free-slip regular_latlon channel.");
         }
         if (!work.mg) {
             work.mg = std::make_unique<HorizontalMultigrid>(grid_, halo_exchanger_);

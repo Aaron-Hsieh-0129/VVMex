@@ -866,7 +866,7 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | `horizontal_method` | string | `"jacobi"` | Use `"jacobi"` for fixed sweeps or `"pcg"` for residual-controlled 2D Poisson solves on Cartesian and regular latitude–longitude grids. |
 | `preserve_wall_circulation` | bool | `true` | On bounded regular latitude–longitude grids, set this to `false` to skip the wall circulation correction after wind recovery. Wall boundary conditions and periodic circulation constraints remain unchanged. |
 | `predict_top_angular_momentum` | bool | `false` | Predict the top-layer axial angular momentum on a regular latitude–longitude grid with periodic longitude and bounded latitude. This replaces the wall circulation constraint. |
-| `pcg_preconditioner` | string | `"diagonal"` | Set to `"multigrid"` for the paired free-slip solve on regular latitude–longitude grids with periodic longitude and bounded latitude. |
+| `pcg_preconditioner` | string | `"diagonal"` | Use `"multigrid"` for paired solves on doubly periodic Cartesian grids or free-slip regular latitude–longitude channels. |
 | `pcg_max_iterations` | int | `4096` | Positive iteration limit for PCG at initialization and each time step. |
 | `pcg_relative_tolerance` | real | `1e-8` (double), `1e-4` (single) | Relative L2 residual tolerance for each potential. Must be strictly between zero and one. |
 | `iteration` | int | *required* | Sweep count for horizontal Jacobi and the Cartesian vertical solve. |
@@ -973,9 +973,12 @@ potential and its remaining relative residual. Increase `pcg_max_iterations`
 if the residual is still decreasing. A tolerance below the precision of the
 computed stencil can prevent convergence.
 
-For a bounded regular latitude–longitude channel, these entries in
-`dynamics.solver` enable a geometric multigrid V-cycle per PCG iteration.
-Keep the vertical solver and prescribed wall values from the case.
+The following entries in `dynamics.solver` enable one geometric multigrid
+V-cycle per PCG iteration for the paired streamfunction and velocity
+potential solve. Cartesian grids require periodic boundaries in both
+horizontal directions. Regular latitude–longitude grids require periodic
+longitude and free-slip latitude walls. Keep the case's vertical solver
+settings and any prescribed wall values.
 
 ```json
 {
