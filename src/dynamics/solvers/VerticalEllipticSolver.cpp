@@ -276,7 +276,7 @@ VerticalEllipticSolver::VerticalEllipticSolver(const Core::Grid& grid,
 
     const auto bottom_host = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), first_air_);
     for (int column = 0; column < columns; ++column) {
-        const int bottom = bottom_host.data() ? bottom_host(h + column / ni, h + column % ni) : h;
+        const int bottom = w_mask ? bottom_host(h + column / ni, h + column % ni) : h;
         if (bottom > last) {
             throw std::invalid_argument("Terrain leaves no interior w level.");
         }
