@@ -59,7 +59,8 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
     HorizontalEllipticSolver& horizontal_solver,
     const GeneralizedWindDiagnosticFields& fields,
     const HorizontalDiagnosticWorkspace& workspace,
-    const GeneralizedWindDiagnosticOptions& options) {
+    const GeneralizedWindDiagnosticOptions& options,
+    const std::function<void()>& after_vertical_solve) {
 
     const auto& horizontal = grid.horizontal_specification();
 
@@ -159,6 +160,10 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
         boundary->fill_physical_q2_neumann_halos(fields.w_previous);
     }
 
+    if (after_vertical_solve) {
+        after_vertical_solve();
+    }
+
     const auto operation = make_vertical_wind_diagnostic_device_view(grid.geometry());
 
     const auto spacing = fields.spacing.get_device_data();
@@ -192,7 +197,8 @@ GeneralizedWindDiagnostic::diagnose(const Core::Grid& grid,
 
     halo.exchange_halos(fields.zeta);
 
-    if (free_slip_boundary) {
+    // The RLL wall curl depends on the final wind, including the harmonic correction.
+    if (free_slip_boundary && grid.geometry().kind() != Core::Geometry::GeometryKind::RegularLatLon) {
         boundary->fill_positive_face_q2_homogeneous_dirichlet_halos(fields.zeta);
     }
     else if (reference_boundary) {
@@ -262,10 +268,12 @@ GeneralizedWindDiagnostic::diagnose_horizontal_potentials(const Core::Grid& grid
     const auto rhs_psi = workspace.rhs_psi.get_mutable_device_data();
     const auto rhs_chi = workspace.rhs_chi.get_mutable_device_data();
 
+    const bool north_wall = free_slip_boundary &&
+        grid.get_local_physical_end_y() == grid.get_global_points_y() - 1;
     Kokkos::parallel_for("BuildGeneralizedHorizontalDiagnosticRHS",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {ny, nx}),
         KOKKOS_LAMBDA(const int j, const int i) {
-            rhs_psi(j, i) = zeta(top, j, i);
+            rhs_psi(j, i) = north_wall && j == ny - h - 1 ? real(0) : zeta(top, j, i);
             rhs_chi(j, i) = flex(top) * rho_up(top - 1) * w(top - 1, j, i) * inverse_dz / rho(top);
         });
 

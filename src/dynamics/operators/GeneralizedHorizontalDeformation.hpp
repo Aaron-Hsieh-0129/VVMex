@@ -49,6 +49,7 @@ struct HorizontalDeformationTerms {
 // positive finite density/spacing, and applies physical boundary masks.
 // No allocation, field mutation, launch, communication or synchronization.
 struct GeneralizedHorizontalDeformationDeviceView {
+    Core::Geometry::GeometryField2D jacobian_t, inv_jacobian_u, inv_jacobian_v;
     Real dq1 = real(0.0);
     Real dq2 = real(0.0);
 
@@ -61,7 +62,7 @@ struct GeneralizedHorizontalDeformationDeviceView {
         Real planetary = real(0.0);
 
         for (int jj = j; jj <= j + 1; ++jj) {
-            stretching +=
+            stretching += jacobian_t(jj, i) *
                 (fields.omega1_over_rho(k, jj, i) + fields.omega1_over_rho(k, jj - 1, i)) *
                 (fields.fn1(k) * (fields.u1(k + 1, jj, i) - fields.u1(k + 1, jj, i - 1)) +
                     fields.fn2(k) * (fields.u1(k, jj, i) - fields.u1(k, jj, i - 1)));
@@ -86,7 +87,7 @@ struct GeneralizedHorizontalDeformationDeviceView {
         const Real vertical_factor = fields.rho_up(k) * fields.inverse_spacing(k);
 
         HorizontalDeformationTerms result;
-        result.stretching = scale * stretching / dq1;
+        result.stretching = scale * inv_jacobian_v(j, i) * stretching / dq1;
         result.twisting = scale * (cross / dq2 + vertical_factor * vertical);
         result.planetary = scale * vertical_factor * planetary;
         return result;
@@ -101,7 +102,7 @@ struct GeneralizedHorizontalDeformationDeviceView {
         Real planetary = real(0.0);
 
         for (int ii = i; ii <= i + 1; ++ii) {
-            stretching +=
+            stretching += jacobian_t(j, ii) *
                 (fields.omega2_over_rho(k, j, ii - 1) + fields.omega2_over_rho(k, j, ii)) *
                 (fields.fn1(k) * (fields.u2(k + 1, j, ii) - fields.u2(k + 1, j - 1, ii)) +
                     fields.fn2(k) * (fields.u2(k, j, ii) - fields.u2(k, j - 1, ii)));
@@ -126,7 +127,7 @@ struct GeneralizedHorizontalDeformationDeviceView {
         const Real vertical_factor = fields.rho_up(k) * fields.inverse_spacing(k);
 
         HorizontalDeformationTerms result;
-        result.stretching = scale * stretching / dq2;
+        result.stretching = scale * inv_jacobian_u(j, i) * stretching / dq2;
         result.twisting = scale * (cross / dq1 + vertical_factor * vertical);
         result.planetary = scale * vertical_factor * planetary;
         return result;
@@ -144,7 +145,12 @@ make_generalized_horizontal_deformation_device_view(
             "GeneralizedHorizontalDeformation requires finite positive spacing.");
     }
 
-    return {dq1, dq2};
+    using Core::Geometry::HorizontalLocation;
+    return {geometry.device_view(HorizontalLocation::T).sqrt_g,
+        geometry.device_view(HorizontalLocation::U).inv_sqrt_g,
+        geometry.device_view(HorizontalLocation::V).inv_sqrt_g,
+        dq1,
+        dq2};
 }
 
 } // namespace VVM::Dynamics::Operators

@@ -32,6 +32,7 @@ struct RestartTimePolicy {
     bool allow_filename_fallback = false; // restart.allow_filename_time_fallback
     double filename_interval_s = 3600.0;  // restart.file_interval_s
     bool ignore_stored_step = false;      // restart.ignore_stored_step
+    bool variable_dt = false;
 };
 
 enum class RestartTimeSource {
@@ -170,6 +171,24 @@ resolve_restart_time(const RestartFileMetadata& meta,
         }
         return step;
     };
+
+    if (policy.variable_dt) {
+        if (!meta.has_time || !meta.has_step || policy.ignore_stored_step) {
+            return fail("Variable-step restart requires both model_time_s and model_step.");
+        }
+        const auto error = validate_time(meta.time_s, "the restart file");
+        if (!error.empty()) return fail(error);
+        if (meta.step < 0 || (meta.step == 0) != (meta.time_s == 0) ||
+            meta.time_s > meta.step * policy.dt_s + restart_time_tolerance_s(meta.time_s, 0) ||
+            meta.time_s < meta.step * (policy.dt_s / 16) - restart_time_tolerance_s(meta.time_s, 0)) {
+            return fail("Variable-step restart clock is inconsistent with the configured step bounds.");
+        }
+        result.ok = true;
+        result.time_s = meta.time_s;
+        result.step = meta.step;
+        result.source = RestartTimeSource::FileTimeAndStep;
+        return result;
+    }
 
     if (meta.has_time) {
         const std::string time_error = validate_time(meta.time_s, "the restart file");

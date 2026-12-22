@@ -62,14 +62,21 @@ def main():
         variables[name] = {"tendency_terms": {"advection": variables["xi"]["tendency_terms"]["advection"]}}
     config["dynamics"]["solver"].update(WRXMU=2 / (2 * np.pi / NX)**2, predict_top_angular_momentum=True)
     config["output"].update(precision="float64", restart_capable=True, output_initial_step=True,
-                            fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM R_eta".split())
+                            fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM RKH R_eta R_zeta".split())
 
-    def run(tag, supplied, steps, restart=None):
+    def run(tag, supplied, steps, restart=None, previous_dt=None):
         fields["3d"] = ["th", "qv", "u", "v", "w", "qc", "qi", *supplied]
         config["simulation"]["total_time_s"] = steps
         config["output"]["output_dir"] = str(work / tag)
+        start = 0
         if restart:
+            with h5py.File(restart) as checkpoint:
+                start = int(checkpoint["Step0/model_time_s"][()])
             config["restart"] = {"enable": True, "source_file": str(restart)}
+            if previous_dt is not None:
+                config["restart"]["previous_dt_s"] = previous_dt
+        else:
+            config.pop("restart", None)
         path = work / f"{tag}.json"
         path.write_text(json.dumps(config, indent=2))
         cmd = [args.launcher, *mpi_bind_args(), "-n", str(args.ranks)]
@@ -81,7 +88,7 @@ def main():
             result = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, timeout=90)
         assert result.returncode == 0, f"{tag} failed, see {log}"
         snapshots = sorted((work / tag).glob("*.h5"))
-        assert len(snapshots) == steps + 1, f"Missing {tag} snapshots, see {log}"
+        assert len(snapshots) == steps - start + 1, f"Missing {tag} snapshots, see {log}"
         return snapshots
 
     for supplied in ([], ["nc"], ["ni"]):
@@ -98,19 +105,116 @@ def main():
     # The checkpoint supplies both number fields, even with neither in the spatial list.
     files = run("both", ["nc", "ni"], 1)
     resumed = run("restart", [], 1, files[0])
+    geometry = config["grid"]["horizontal"]["geometry"]
+    south, north = np.deg2rad(geometry["latitude_bounds_deg"])
+    dy = (north - south) / NY
+    # Discrete curl for a mirrored angular velocity at the north Z face.
+    factor = 2 * np.sin(north) * np.sin(dy) / (
+        dy * geometry["earth_radius_m"] * np.cos(north - dy / 2))
     for initial in (files[0], resumed[0]):
         with h5py.File(initial) as f:
             np.testing.assert_array_equal(f["Step0/nc"][:], 123456.)
             np.testing.assert_array_equal(f["Step0/ni"][:], 12345.)
+            np.testing.assert_allclose(f["Step0/zeta"][:, -1], factor * f["Step0/u"][:, -1],
+                                       rtol=1.e-10, atol=1.e-13)
     with h5py.File(files[1]) as whole, h5py.File(resumed[1]) as restart:
         a, b = whole["Step0"], restart["Step0"]
         np.testing.assert_array_equal(a["xi"][:, -1, :], 0.)
         np.testing.assert_array_equal(a["restart/xi_con"][:, -1, :], 0.)
         np.testing.assert_array_equal(a["R_eta"][-1], 0.)
-        for name in "u v w th xi eta zeta nc ni qi RKM R_eta".split():
+        np.testing.assert_array_equal(a["v"][:, -1], 0.)
+        np.testing.assert_allclose(a["R_zeta"][:, -1], 0., atol=1.e-13)
+        np.testing.assert_allclose(a["zeta"][:, -1], factor * a["u"][:, -1],
+                                   rtol=1.e-10, atol=1.e-13)
+        # In this stable cloud-top fixture stale theta halos trigger spurious mixing.
+        for name in ("RKM", "RKH"):
+            np.testing.assert_array_equal(a[name][-1], config["physics"]["turbulence"]["minimum_diffusivity_m2_s"])
+        for name in "u v w th xi eta zeta nc ni qi RKM RKH R_eta R_zeta".split():
             assert np.isfinite(a[name][:]).all(), name
             np.testing.assert_allclose(b[name][:], a[name][:], rtol=1.e-10, atol=1.e-13, err_msg=name)
-    print(f"PASS RLL spatial P3 initialization and restart, ranks={args.ranks}")
+    sponge = {"enable": False, "vertical_velocity_profile": "implicit_momentum",
+              "horizontal_cfl_limit": True, "vertical_cfl_limit": True}
+    config["dynamics"]["forcings"] = {"sponge_layer": sponge}
+    disabled = run("disabled_sponge", ["nc", "ni"], 1)
+    with h5py.File(files[1]) as original, h5py.File(disabled[1]) as inactive:
+        for name in "u v w th xi eta zeta RKM RKH".split():
+            np.testing.assert_allclose(inactive["Step0"][name][:], original["Step0"][name][:],
+                                       rtol=1.e-10, atol=1.e-13, err_msg=name)
+
+    sponge.clear()
+    config["simulation"]["variable_dt"] = {"enable": True, "cfl_target": 4.e-5,
+                                            "max_step_increase_pct": 5}
+    variable = run("variable_dt", ["nc", "ni"], 1)
+    sponge.update(enable=False, vertical_velocity_profile="implicit_w")
+    disabled = run("variable_dt_disabled_sponge", ["nc", "ni"], 1)
+    with h5py.File(variable[1]) as original, h5py.File(disabled[1]) as inactive:
+        assert original["Step0/model_step"][()] > 1
+        for name in "model_step u v w th xi eta zeta".split():
+            np.testing.assert_allclose(inactive["Step0"][name][()], original["Step0"][name][()],
+                                       rtol=1.e-10, atol=1.e-13, err_msg=name)
+    sponge.update(enable=True, vertical_velocity_profile="none", profile="exponential",
+                  sponge_layer_base=6000., damp_vort=False, theta_mean_timescale_s=10.)
+    adaptive = run("theta_adaptive", ["nc", "ni"], 1)
+    del config["simulation"]["variable_dt"]
+    config["simulation"]["dt_s"] = 0.5
+    fixed = run("theta_fixed", ["nc", "ni"], 1)
+    with h5py.File(adaptive[1]) as a, h5py.File(fixed[1]) as b:
+        assert a["Step0/model_step"][()] == 2
+        for name in ("th", "sponge_theta_mean"):
+            np.testing.assert_allclose(a["Step0"][name][:], b["Step0"][name][:],
+                                       rtol=1.e-10, atol=1.e-13, err_msg=name)
+    config["simulation"]["dt_s"] = 1.
+    sponge.clear()
+
+    sponge.update(enable=True, vertical_velocity_profile="implicit_w", profile="exponential",
+                  sponge_layer_base=6000., damp_vort=False, damp_horizontal_vort=False,
+                  damp_thermo=False)
+    damped = run("implicit_w", ["nc", "ni"], 1)
+    with h5py.File(files[1]) as original, h5py.File(damped[1]) as active:
+        w = active["Step0/w"][:]
+        assert np.isfinite(w).all()
+        assert np.any(w != original["Step0/w"][:])
+        np.testing.assert_array_equal(w[-1], 0.)
+    # A cold start needs fluxes immediately, but only a completed rainfall
+    # interval should advance the soil. Use four base steps per Noah call.
+    sponge.clear()
+    land = dict(sea_land_ice_mask=1, vegtype=10, soiltype=6, slopetype=1,
+                Tg=298., albedo=18., gvf=60., lai=3., shdmax=80., shdmin=30.)
+    for level in range(1, 5):
+        land.update({f"st{level}": 298., f"sm{level}": 0.3, f"sl{level}": 0.3})
+    with netcdf_file(work / "input.nc", "a") as source:
+        for name, value in land.items():
+            source.createVariable(name, "d", ("ny", "nx"))[:] = value
+    fields["2d"].extend(land)
+    config["physics"]["surface_process"] = dict(enable=True, frequency_s=4,
+                                                land_scheme="noahlsm", ocean_scheme="sflux_2d")
+    config["simulation"]["variable_dt"] = dict(enable=True, cfl_target=4.e-5, max_step_increase_pct=5)
+    config["output"]["fields_to_output"].extend(["cmx", "VEN2D", "hfx", "le", "st1"])
+    surface = run("noah", ["nc", "ni"], 8)
+    with h5py.File(surface[0]) as start, h5py.File(surface[1]) as first, \
+            h5py.File(surface[3]) as before, h5py.File(surface[4]) as end, \
+            h5py.File(surface[5]) as after:
+        assert first["Step0/model_step"][()] > 1
+        for name in ("hfx", "le", "VEN2D"):
+            flux = first["Step0"][name][:]
+            assert np.isfinite(flux).all() and np.any(flux != 0), name
+            np.testing.assert_array_equal(flux, before["Step0"][name][:])
+        np.testing.assert_array_equal(start["Step0/st1"][:], before["Step0/st1"][:])
+        assert np.any(end["Step0/st1"][:] != before["Step0/st1"][:])
+        np.testing.assert_array_equal(first["Step0/VEN2D"][:], first["Step0/cmx"][:])
+        np.testing.assert_array_equal(after["Step0/VEN2D"][:], end["Step0/cmx"][:])
+
+    resumed = run("noah_restart", ["nc", "ni"], 8, surface[4], previous_dt=0.5)
+    for second in (5, 8):
+        with h5py.File(surface[second]) as whole, h5py.File(resumed[second - 4]) as restart:
+            for name in ("hfx", "le", "VEN2D", "cmx", "st1"):
+                a, b = whole["Step0"][name][:], restart["Step0"][name][:]
+                if second == 5:
+                    np.testing.assert_array_equal(a, b, err_msg=name)
+                else:
+                    # The first post-restart atmospheric step uses first-order time integration.
+                    np.testing.assert_allclose(a, b, rtol=1.e-7, atol=1.e-6, err_msg=name)
+    print(f"PASS RLL spatial P3 initialization, restart and sponge selection, ranks={args.ranks}")
 
 
 if __name__ == "__main__":

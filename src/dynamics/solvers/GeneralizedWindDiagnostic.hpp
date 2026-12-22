@@ -1,6 +1,8 @@
 #ifndef VVM_DYNAMICS_SOLVERS_GENERALIZED_WIND_DIAGNOSTIC_HPP
 #define VVM_DYNAMICS_SOLVERS_GENERALIZED_WIND_DIAGNOSTIC_HPP
 
+#include <functional>
+
 #include "core/state/Field.hpp"
 #include "core/grid/Grid.hpp"
 #include "core/haloexchange/HaloExchanger.hpp"
@@ -103,7 +105,8 @@ public:
         HorizontalEllipticSolver& horizontal_solver,
         const GeneralizedWindDiagnosticFields& fields,
         const HorizontalDiagnosticWorkspace& workspace,
-        const GeneralizedWindDiagnosticOptions& options);
+        const GeneralizedWindDiagnosticOptions& options,
+        const std::function<void()>& after_vertical_solve = {});
 
     static void diagnose_horizontal_potentials(const Core::Grid& grid,
         Core::HaloExchanger& halo,

@@ -107,13 +107,12 @@ main(int argc, char** argv) {
                 double sum = 0.;
                 for (int jj = j; jj <= j + 1; ++jj) {
                     for (int ii = i; ii <= i + 1; ++ii) {
-                        sum += direction == 0 ? uh(top, jj, ii) /
-                                                    (radius * std::cos(south + (jj - h + .5) * dy))
-                                              : vh(top, jj, ii) / radius;
+                        const double phi_v = south + (jj - h + 1.) * dy;
+                        sum += direction == 0 ? uh(top, jj, ii)
+                                              : vh(top, jj, ii) * std::cos(phi_v);
                     }
                 }
-                double phi = south + (j - h + (direction == 0 ? 1. : 1.5)) * dy;
-                return .25 * rh(top) * sum * radius * radius * std::cos(phi);
+                return .25 * rh(top) * radius * sum;
             };
             auto face = [&](int j, int i, int direction) {
                 int di = direction == 0, dj = direction == 1;
@@ -126,8 +125,10 @@ main(int argc, char** argv) {
                     q(top, j + 2 * dj, i + 2 * di));
             };
             auto wm = [&](int k, int j, int i) {
-                return .25 * ru(k) *
-                       (wh(k, j, i) + wh(k, j, i + 1) + wh(k, j + 1, i) + wh(k, j + 1, i + 1));
+                const double phi = south + (j - h + 1.) * dy;
+                return .25 * ru(k) / std::cos(phi) *
+                       (std::cos(phi - .5 * dy) * (wh(k, j, i) + wh(k, j, i + 1)) +
+                           std::cos(phi + .5 * dy) * (wh(k, j + 1, i) + wh(k, j + 1, i + 1)));
             };
             for (int j = h; j < ny - h; ++j) {
                 for (int i = h; i < nx - h; ++i) {
@@ -135,15 +136,17 @@ main(int argc, char** argv) {
                     double expected[3] = {(face(j, i, 0) - face(j, i - 1, 0)) / (-jac * dx),
                         (face(j, i, 1) - face(j - 1, i, 1)) / (-jac * dy),
                         0.};
-                    const double velocity = wm(top - 1, j, i), old = wm(top - 2, j, i);
-                    expected[2] = .5 * velocity * (q(top, j, i) + q(top - 1, j, i));
-                    if (velocity >= 0.) {
-                        expected[2] -= (velocity * (q(top, j, i) - q(top - 1, j, i)) -
-                                           std::sqrt(velocity * std::max(old, 0.)) *
-                                               (q(top - 1, j, i) - q(top - 2, j, i))) /
-                                       6.;
+                    if (!planetary) {
+                        const double velocity = wm(top - 1, j, i), old = wm(top - 2, j, i);
+                        expected[2] = .5 * velocity * (q(top, j, i) + q(top - 1, j, i));
+                        if (velocity >= 0.) {
+                            expected[2] -= (velocity * (q(top, j, i) - q(top - 1, j, i)) -
+                                               std::sqrt(velocity * std::max(old, 0.)) *
+                                                   (q(top - 1, j, i) - q(top - 2, j, i))) /
+                                           6.;
+                        }
+                        expected[2] *= ih(top);
                     }
-                    expected[2] *= ih(top);
                     for (int n = 0; n < 3; ++n) {
                         const double tolerance = 512 * std::numeric_limits<Real>::epsilon() *
                                                  std::max(1., std::abs(expected[n]));
@@ -155,8 +158,65 @@ main(int argc, char** argv) {
                 }
             }
         }
+        // A streamfunction gives divergence-free native mass fluxes. The centered
+        // transport must preserve a constant and conserve area-weighted enstrophy.
+        auto psi = [&](int j, int i) {
+            if (j <= h || j >= ny - h - 2) {
+                return 0.;
+            }
+            const double x = (i - h) * dx;
+            return std::sin(x + .3 * j) + .4 * std::cos(2 * x - .2 * j);
+        };
+        for (int j = 0; j < ny; ++j) {
+            const double phi = south + (j - h + 1.) * dy;
+            for (int i = 0; i < nx; ++i) {
+                u1h(top, j, i) = -(psi(j, i) - psi(j - 1, i)) /
+                                 (dy * radius * radius * std::cos(phi - .5 * dy));
+                u2h(top, j, i) = (psi(j, i) - psi(j, i - 1)) /
+                                 (dx * radius * radius * std::cos(phi));
+                wh(top - 1, j, i) = 0.;
+                zh(top, j, i) = std::sin((i - h) * dx + .2 * j) + .3 * std::cos(.7 * j);
+                fh(j, i) = 1.;
+            }
+        }
+        Kokkos::deep_copy(u1.get_mutable_device_data(), u1h);
+        Kokkos::deep_copy(u2.get_mutable_device_data(), u2h);
+        Kokkos::deep_copy(w.get_mutable_device_data(), wh);
+        Kokkos::deep_copy(z.get_mutable_device_data(), zh);
+        Kokkos::deep_copy(f.get_mutable_device_data(), fh);
+        host_op().face_flux.alpha = real(0);
+        Kokkos::deep_copy(op, host_op);
+        Kokkos::parallel_for("centered top transport",
+            Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
+            KOKKOS_LAMBDA(int j, int i) {
+                const auto c = op().calculate_at_z(fields, top, j, i, true);
+                const auto t = op().calculate_at_z(fields, top, j, i);
+                output(0, j, i) = c.q1;
+                output(1, j, i) = c.q2;
+                output(2, j, i) = t.q1 + t.q2;
+            });
+        const auto centered = result.get_host_data();
+        double div = 0., div_scale = 0., rate = 0., rate_scale = 0.;
+        for (int j = h; j < ny - h; ++j) {
+            const double jac = radius * radius * std::cos(south + (j - h + 1.) * dy);
+            for (int i = h; i < nx - h; ++i) {
+                const double x = centered(0, j, i), y = centered(1, j, i);
+                div = std::max(div, std::abs(x + y));
+                div_scale = std::max(div_scale, std::abs(x) + std::abs(y));
+                const double local = jac * zh(top, j, i) * centered(2, j, i);
+                rate += local;
+                rate_scale += std::abs(local);
+            }
+        }
+        const double tol = 128 * std::numeric_limits<Real>::epsilon();
+        if (!(div_scale > 0. && rate_scale > 0. && div <= tol * div_scale &&
+                std::abs(rate) <= tol * rate_scale)) {
+            ++failures;
+        }
+        std::printf("Centered RLL relative divergence %.3e, enstrophy rate %.3e\n",
+            div / div_scale, std::abs(rate) / rate_scale);
     }
     Kokkos::finalize();
-    std::printf("Independent CVVM top transport: %d failures\n", failures);
+    std::printf("Independent RLL top transport: %d failures\n", failures);
     return failures ? 1 : 0;
 }

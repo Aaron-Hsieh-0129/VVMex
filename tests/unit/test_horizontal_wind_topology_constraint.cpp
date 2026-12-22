@@ -561,7 +561,7 @@ test_channel_sponge(const Utils::ConfigurationManager& config, const Core::Grid&
                     KOKKOS_LAMBDA(int k, int j, int i) {
                         eta(k, j, i) = real(7 * k + y0 + j + pass * (x0 + i - h));
                     });
-                sponge.calculate_tendencies(state, name, tendency);
+                sponge.calculate_tendencies(state, name, tendency, real(2));
                 const auto result = tendency.get_host_data();
                 for (int k = h; k <= top; ++k) {
                     for (int j = h; j < ny - h; ++j) {
@@ -578,7 +578,7 @@ test_channel_sponge(const Utils::ConfigurationManager& config, const Core::Grid&
             continue;
         }
         Kokkos::deep_copy(state.get_field<3>(name).get_mutable_device_data(), real(2));
-        sponge.calculate_tendencies(state, name, tendency);
+        sponge.calculate_tendencies(state, name, tendency, real(2));
         const auto result = tendency.get_host_data();
         const bool horizontal = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_horizontal_vort",
             config.get_value<bool>("dynamics.forcings.sponge_layer.damp_vort", true));
@@ -590,7 +590,7 @@ test_channel_sponge(const Utils::ConfigurationManager& config, const Core::Grid&
     auto& tendency = state.get_field<2>("fe_tendency_zeta");
     tendency.set_to_zero();
     Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(2));
-    sponge.calculate_tendencies(state, "zeta", tendency);
+    sponge.calculate_tendencies(state, "zeta", tendency, real(2));
     const Real expected = config.get_value<bool>("dynamics.forcings.sponge_layer.damp_vort", true)
         ? -real(2) / real(100) : real(0);
     require(std::abs(tendency.get_host_data()(h, h) - expected) < std::numeric_limits<Real>::epsilon(),

@@ -1,5 +1,7 @@
 #include <Kokkos_Core.hpp>
 #include <chrono>
+#include <optional>
+#include <sstream>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
@@ -23,9 +25,11 @@
 #include "core/Parameters.hpp"
 #include "core/state/State.hpp"
 #include "core/configuration/ModelConfigurationValidation.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include "io/bp5/Bp5HistoryWriter.hpp"
 #include "io/history/HistoryWriter.hpp"
 #include "io/history/LegacyHistoryWriter.hpp"
+#include "utils/AdaptiveTimeStep.hpp"
 #include "utils/ConfigurationManager.hpp"
 #include "utils/SstPath.hpp"
 #include "utils/Timer.hpp"
@@ -33,6 +37,109 @@
 
 #include "driver/Model.hpp"
 #include "io/sst/IOServer.hpp"
+
+struct StabilityRates {
+    VVM::Real advection, diffusion;
+};
+
+struct RllStabilityScan {
+    using Real = VVM::Real;
+    using value_type = StabilityRates;
+    Real rdx, rdy;
+    VVM::Core::Geometry::GeometryField2D sec;
+    VVM::Core::ScalarView rdz;
+    Kokkos::View<Real*> flex;
+    Kokkos::View<Real***> u, v, w, km, kh;
+
+    KOKKOS_INLINE_FUNCTION void
+    init(value_type& r) const {
+        r = {0, 0};
+    }
+
+    KOKKOS_INLINE_FUNCTION void
+    join(value_type& r, const value_type& other) const {
+        r.advection = Kokkos::max(r.advection, other.advection);
+        r.diffusion = Kokkos::max(r.diffusion, other.diffusion);
+    }
+
+    KOKKOS_INLINE_FUNCTION void
+    operator()(int k, int j, int i, value_type& r) const {
+        const Real rate = Kokkos::abs(u(k, j, i)) * rdx * sec(j, i) +
+                          Kokkos::abs(v(k, j, i)) * rdy + Kokkos::abs(w(k, j, i)) * rdz() * flex(k);
+        constexpr auto invalid = Kokkos::Experimental::infinity_v<Real>;
+        r.advection = Kokkos::isfinite(rate) ? Kokkos::max(r.advection, rate) : invalid;
+        if (km.data()) {
+            const Real m = km(k, j, i), t = kh(k, j, i);
+            r.diffusion = Kokkos::isfinite(m) && Kokkos::isfinite(t) && m >= 0 && t >= 0
+                              ? Kokkos::max(r.diffusion, Kokkos::max(m, t))
+                              : invalid;
+        }
+    }
+};
+
+static StabilityRates
+max_rll_rates(VVM::Core::State& state,
+    const VVM::Core::Parameters& params,
+    const Kokkos::View<StabilityRates>& peaks,
+    VVM::Real unit_diffusion_rate) {
+    const auto& grid = state.get_grid();
+    const auto& geom = grid.horizontal_specification().geometry;
+    const int h = grid.get_halo_cells();
+    const auto radius = geom.regular_lat_lon.radius;
+    RllStabilityScan scan{VVM::real(1) / (radius * geom.dq1),
+        VVM::real(1) / (radius * geom.dq2),
+        grid.geometry().device_view(VVM::Core::Geometry::HorizontalLocation::U).sqrt_g_g_contra.a11,
+        params.rdz,
+        params.flex_height_coef_mid.get_device_data(),
+        state.get_field<3>("u").get_device_data(),
+        state.get_field<3>("v").get_device_data(),
+        state.get_field<3>("w").get_device_data(),
+        {},
+        {}};
+    if (unit_diffusion_rate > 0) {
+        scan.km = state.get_field<3>("RKM").get_device_data();
+        scan.kh = state.get_field<3>("RKH").get_device_data();
+    }
+    Kokkos::parallel_reduce("RllStabilityRates",
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h},
+            {grid.get_local_total_points_z() - h,
+                grid.get_local_total_points_y() - h,
+                grid.get_local_total_points_x() - h}),
+        scan,
+        peaks);
+    static_assert(sizeof(StabilityRates) == 2 * sizeof(VVM::Real));
+    StabilityRates rates;
+#if defined(ENABLE_NCCL)
+    // The Kokkos reduction and NCCL share the default CUDA stream.
+    const auto status = ncclAllReduce(peaks.data(),
+        peaks.data(),
+        2,
+        VVM_NCCL_REAL,
+        ncclMax,
+        state.get_nccl_comm(),
+        state.get_cuda_stream());
+    if (status != ncclSuccess) {
+        throw std::runtime_error(ncclGetErrorString(status));
+    }
+    Kokkos::deep_copy(rates, peaks);
+#else
+    Kokkos::deep_copy(rates, peaks);
+    MPI_Allreduce(MPI_IN_PLACE, &rates, 2, VVM_MPI_REAL, MPI_MAX, grid.get_cart_comm());
+#endif
+    rates.diffusion *= unit_diffusion_rate;
+    return rates;
+}
+
+// Keep the solver's 2*x - history extrapolation consistent across a step change.
+template <size_t Dim>
+static void
+rescale_guess(VVM::Core::State& state, const char* name, const char* previous, VVM::Real ratio) {
+    const auto x = state.get_field<Dim>(name).get_device_data();
+    const auto y = state.get_field<Dim>(previous).get_mutable_device_data();
+    Kokkos::parallel_for("RescaleWindGuess", y.size(), KOKKOS_LAMBDA(size_t i) {
+        y.data()[i] = x.data()[i] + ratio * (y.data()[i] - x.data()[i]);
+    });
+}
 
 #if defined(ENABLE_NCCL)
 void
@@ -429,8 +536,131 @@ run_vvm(int argc, char* argv[], int world_rank, int world_size) {
                 (std::floor(state.get_time() / output_interval) + 1.0) * output_interval;
         }
 
+        bool variable_dt;
+        double target;
+        if (config.has_key("simulation.variable_dt")) {
+            variable_dt = config.get_value<bool>("simulation.variable_dt.enable");
+            target = config.get_value<double>("simulation.variable_dt.cfl_target", 0.6);
+        }
+        else {
+            // Older configurations enabled variable steps with a positive CFL target.
+            target = config.get_value<double>("simulation.cfl_target", 0.0);
+            variable_dt = target != 0;
+        }
+        const double base_dt = dt;
+        Kokkos::View<StabilityRates> peaks;
+        std::optional<VVM::Utils::AdaptiveTimeStep> gradual;
+        VVM::Real unit_diffusion_rate = 0;
+        double last_ratio = 0;
+        if (variable_dt) {
+            if (!(target > 0 && target <= 1) ||
+                grid.geometry().kind() != VVM::Core::Geometry::GeometryKind::RegularLatLon ||
+                VVM::Core::vertical_velocity_profile(config) !=
+                    VVM::Core::VerticalVelocityProfile::None ||
+                std::fmod(total_time, dt) != 0 || std::fmod(output_interval, dt) != 0 ||
+                std::floor(dt) != dt || VVM::Real(total_time - dt / 16) == VVM::Real(total_time)) {
+                throw std::invalid_argument(
+                    "CFL subcycling requires an RLL run, no w sponge, "
+                    "integer base step, aligned output/end times and 0 < cfl_target <= 1.");
+            }
+            if (restart_enabled) {
+                if (!config.has_key("simulation.variable_dt.max_step_increase_pct") ||
+                    std::fmod(state.get_time(), output_interval) != 0) {
+                    throw std::invalid_argument(
+                        "Variable-step restart requires gradual growth and an output boundary.");
+                }
+                if (config.get_value<std::string>("physics.surface_process.land_scheme", "none") ==
+                        "noahlsm" &&
+                    std::fmod(state.get_time(),
+                        config.get_value<double>("physics.surface_process.frequency_s", 1)) != 0) {
+                    throw std::invalid_argument("Restart must be on a Noah update boundary.");
+                }
+                if (state.get_step() != 0) {
+                    dt = config.get_value<double>("restart.previous_dt_s");
+                    if (!(dt >= base_dt / 16 && dt <= base_dt)) {
+                        throw std::invalid_argument("Invalid restart.previous_dt_s");
+                    }
+                    Kokkos::deep_copy(parameters.dt, VVM::Real(dt));
+                }
+                if (split_rank == 0) {
+                    std::cout << "[Time step] restart previous dt=" << dt << std::endl;
+                }
+            }
+            if (config.has_key("simulation.variable_dt.max_step_increase_pct")) {
+                const double growth =
+                    config.get_value<double>("simulation.variable_dt.max_step_increase_pct");
+                gradual.emplace(base_dt,
+                    target,
+                    growth,
+                    total_time,
+                    std::numeric_limits<VVM::Real>::digits);
+                unit_diffusion_rate = model.enable_gradual_steps(dt);
+                if (split_rank == 0) {
+                    std::cout << "[Time step] gradual growth <= " << growth
+                              << "%, diffusion unit rate=" << unit_diffusion_rate << std::endl;
+                }
+            }
+            peaks = Kokkos::View<StabilityRates>("peak_stability_rates");
+            state.add_field<0>("cfl_dt_ratio", {});
+            if (split_rank == 0) {
+                std::cout << "[Time step] variable_dt=on, max dt=" << base_dt
+                          << " s, min dt=" << base_dt / 16 << " s, CFL target=" << target
+                          << std::endl;
+            }
+        }
+        else if (split_rank == 0) {
+            std::cout << "[Time step] variable_dt=off, fixed dt=" << base_dt << " s" << std::endl;
+        }
+
         // Simulation loop
         while (state.get_time() < total_time) {
+            if (variable_dt) {
+                const auto rates = max_rll_rates(state, parameters, peaks, unit_diffusion_rate);
+                const double rate = rates.advection;
+                const double time = state.get_time();
+                double next = dt;
+                if (gradual) {
+                    const double event = std::min(
+                        {total_time, next_output_time, model.next_physics_time(time, base_dt)});
+                    next = gradual->select(time, dt, rate, rates.diffusion, event);
+                }
+                else {
+                    while (next > base_dt / 16 && next * rate > target) {
+                        next *= 0.5;
+                    }
+                    if (next * rate > target || VVM::Real(time + next) == time) {
+                        throw std::runtime_error(
+                            "CFL substep limit exceeded at t=" + std::to_string(time) +
+                            ", rate=" + std::to_string(rate));
+                    }
+                    if (next == dt && dt < base_dt && 2 * dt * rate < 0.8 * target &&
+                        std::fmod(time, 2 * dt) == 0) {
+                        next *= 2;
+                    }
+                }
+                const double ratio = next / dt;
+                if (ratio != last_ratio) {
+                    Kokkos::deep_copy(state.get_field<0>("cfl_dt_ratio").get_mutable_device_data(),
+                        VVM::Real(ratio));
+                    last_ratio = ratio;
+                }
+                if (next != dt) {
+                    if (state.get_step() != 0) {
+                        rescale_guess<3>(state, "w", "W3DNM1", ratio);
+                        rescale_guess<2>(state, "psi", "psinm1", ratio);
+                        rescale_guess<2>(state, "chi", "chinm1", ratio);
+                    }
+                    Kokkos::deep_copy(parameters.dt, VVM::Real(next));
+                }
+                if (split_rank == 0 && (state.get_step() == 0 || next != dt)) {
+                    std::ostringstream log;
+                    log.precision(15);
+                    log << "[CFL] t=" << time << " dt=" << next << " Courant=" << rate * next;
+                    if (gradual) log << " diffusion_estimate=" << rates.diffusion * next;
+                    std::cout << log.str() << std::endl;
+                }
+                dt = next;
+            }
             model.run_step(dt);
 
             state.increment_step();

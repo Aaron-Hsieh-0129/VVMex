@@ -99,6 +99,8 @@ VVM_P3_Interface::VVM_P3_Interface(const VVM::Utils::ConfigurationManager &confi
     m_buffer_cols = std::min(m_num_cols, requested_cols);
     m_active_cols = m_buffer_cols;
 
+    // Checkpoints hold the completed output interval's mean, not the next integral.
+    m_need_reset_precip = config_.get_value<bool>("restart.enable", false);
     m_infrastructure.it = 0;
     m_infrastructure.its = 0;
     m_infrastructure.ite = m_buffer_cols - 1;
@@ -1114,11 +1116,22 @@ void VVM_P3_Interface::run(VVM::Core::State &state, const VVM::Real dt) {
         Core::BoundaryConditionManager boundary(grid_, true);
         for (auto* field : m_p3_update_fields) {
             boundary.apply_horizontal_bcs(*field);
+            // Turbulence reads the vertical stencils immediately after P3.
+            const auto& name = field->get_name();
+            if (name == "th" || name == "qv") {
+                boundary.apply_zero_gradient(*field);
+            }
+            else if (name != "T") {
+                boundary.apply_zero_gradient_bottom_zero_top(*field);
+            }
         }
     }
 
     int output_steps = std::round(m_output_interval_s / dt);
-    if (m_infrastructure.it > 0 && (m_infrastructure.it % output_steps) == 0) {
+    const bool output_due = state.has_field("cfl_dt_ratio")
+        ? std::fmod(state.get_time() + dt, m_output_interval_s) == 0
+        : (m_infrastructure.it > 0 && (m_infrastructure.it % output_steps) == 0);
+    if (output_due) {
         this->compute_time_averaged_precip(state);
         m_need_reset_precip = true;
     }

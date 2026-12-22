@@ -1,19 +1,45 @@
 #include "SpongeLayer.hpp"
 #include "SpongeCoefficient.hpp"
-#include "core/configuration/SpongeProfile.hpp"
+#include "core/configuration/RegularLatLonModelConfiguration.hpp"
+#include "core/geometry/StaggeredVectorTransform.hpp"
 #include <iostream>
 #include <cmath>
 #include <stdexcept>
 
 namespace VVM {
 namespace Dynamics {
+using Core::VerticalVelocityProfile;
+namespace {
+// VVM stores eta = -omega^2. Both components of curl(0, 0, w)
+// therefore use a positive forward difference on their native faces.
+struct VerticalCurl {
+    Core::Field<3>::ViewType w;
+    Core::Geometry::GeometryField2D inv_j;
+    Real dq;
+    int di, dj;
+
+    KOKKOS_INLINE_FUNCTION int
+    extent(int d) const {
+        return w.extent(d);
+    }
+    KOKKOS_INLINE_FUNCTION Real
+    operator()(int k, int j, int i) const {
+        return inv_j(j, i) * ((w(k, j + dj, i + di) - w(k, j, i)) / dq);
+    }
+};
+} // namespace
 
 SpongeLayer::SpongeLayer(const Utils::ConfigurationManager& config,
     const Core::Grid& grid,
     const Core::Parameters& params,
     Core::HaloExchanger& halo_exchanger,
     Core::State& state)
-    : config_(config), grid_(grid), params_(params), halo_exchanger_(halo_exchanger) {
+    : config_(config), grid_(grid), params_(params), halo_exchanger_(halo_exchanger),
+      velocity_profile_(Core::vertical_velocity_profile(config)) {
+    if (velocity_profile_ == VerticalVelocityProfile::ImplicitMomentum) {
+        momentum_ = std::make_unique<ImplicitMomentumSponge>(config, grid, params, halo_exchanger, state);
+        return;
+    }
     dynamics_vars_ = {"xi", "eta", "zeta"};
     thermodynamics_vars_ = {"th", "qv"};
 
@@ -29,16 +55,55 @@ SpongeLayer::SpongeLayer(const Utils::ConfigurationManager& config,
         "dynamics.forcings.sponge_layer.damp_horizontal_vort", damp_top_zeta_);
     preserve_zonal_mean_eta_ = damp_horizontal_vort_ &&
         config.get_value<bool>("dynamics.forcings.sponge_layer.preserve_zonal_mean_eta", false);
+    if (velocity_profile_ != VerticalVelocityProfile::None) {
+        if (damp_horizontal_vort_ || damp_top_zeta_ ||
+            Core::sponge_profile(config) != Core::SpongeProfile::Exponential) {
+            throw std::runtime_error("Vertical velocity sponge requires an exponential thermal "
+                                     "profile and both direct vorticity drags off.");
+        }
+        if (velocity_profile_ == VerticalVelocityProfile::ImplicitW) {
+            if (!Core::is_rll_spatial_atmosphere(config) ||
+                grid.geometry().kind() != Core::Geometry::GeometryKind::RegularLatLon) {
+                throw std::runtime_error("Implicit w sponge requires a spatial RLL atmosphere.");
+            }
+            dynamics_vars_.clear();
+        }
+        else {
+            dynamics_vars_ = {"xi", "eta"};
+        }
+        if (!damp_thermo_) {
+            thermodynamics_vars_.clear();
+        }
+    }
+    if (config.has_key("dynamics.forcings.sponge_layer.theta_mean_timescale_s")) {
+        const Real tau = config.get_value<Real>("dynamics.forcings.sponge_layer.theta_mean_timescale_s");
+        if (!damp_thermo_ || !std::isfinite(tau) || tau <= real(0.)) {
+            throw std::runtime_error("theta_mean_timescale_s requires positive seconds and damp_thermo.");
+        }
+        theta_mean_timescale_ = tau;
+        thermodynamics_vars_ = {"th"};
+        state.add_field<3>("sponge_theta_mean",
+            std::array<int, 3>{grid_.get_local_total_points_z(),
+                grid_.get_local_total_points_y(), grid_.get_local_total_points_x()});
+    }
 }
 
 void
 SpongeLayer::initialize(Core::State& state) {
+    if (momentum_) {
+        momentum_->initialize();
+        return;
+    }
     int nz = grid_.get_local_total_points_z();
     int ny = grid_.get_local_total_points_y();
     int nx = grid_.get_local_total_points_x();
     int h = grid_.get_halo_cells();
     auto z_mid_host = params_.z_mid.get_host_data();
     auto z_up_host = params_.z_up.get_host_data();
+    if (theta_mean_timescale_ > real(0.) && !config_.get_value<bool>("restart.enable", false)) {
+        Kokkos::deep_copy(state.get_field<3>("sponge_theta_mean").get_mutable_device_data(),
+            state.get_field<3>("th").get_device_data());
+    }
 
     auto dims = std::array<int, 3>{nz, ny, nx};
 
@@ -120,6 +185,50 @@ SpongeLayer::initialize(Core::State& state) {
     Kokkos::deep_copy(CGR_thermo, real(0.));
     Kokkos::deep_copy(CGR_vort, real(0.));
 
+    if (velocity_profile_ != VerticalVelocityProfile::None) {
+        const auto profile = config_.get_value<std::string>(
+            "dynamics.forcings.sponge_layer.vertical_velocity_profile");
+        const bool implicit = velocity_profile_ == VerticalVelocityProfile::ImplicitW;
+        const bool rational = velocity_profile_ != VerticalVelocityProfile::SinSquared;
+        Core::Field<1>::ViewType drag;
+        if (implicit) {
+            if (params_.max_topo_idx > h && k_start_vort <= params_.max_topo_idx + 1) {
+                throw std::runtime_error("Implicit w sponge must start above the terrain.");
+            }
+            state.add_field<1>("implicit_w_dt_gamma", {nz});
+            drag = state.get_field<1>("implicit_w_dt_gamma").get_mutable_device_data();
+            Kokkos::deep_copy(drag, real(0.));
+        }
+        const Real dt = config_.get_value<Real>("simulation.dt_s");
+        const Real rate = rational ? real(1.) / dt :
+            config_.get_value<Real>("dynamics.forcings.sponge_layer.vertical_velocity_rate_s_inv");
+        const Real inner_top = z_up_host(nz - h - 2);
+        if (!std::isfinite(rate) || rate <= real(0.) || inner_top <= sponge_layer_base) {
+            throw std::runtime_error("Invalid vertical sponge strength or base height.");
+        }
+        if (grid_.get_mpi_rank() == 0) {
+            std::cout << "Vertical velocity sponge: " << profile << ", rate = " << rate
+                      << " /s, theta mean timescale (s) = " << theta_mean_timescale_ << std::endl;
+        }
+        Kokkos::parallel_for("VerticalSpongeRate",
+            Kokkos::RangePolicy<>(k_start_vort, nz - h - 1),
+            KOKKOS_LAMBDA(int k) {
+                const Real f = (z_up(k) - sponge_layer_base) / (inner_top - sponge_layer_base);
+                const Real q = real(100.) * f * f;
+                const Real s = Kokkos::sin(real(1.5707963267948966) * f);
+                const Real gamma = rate * (rational ? q / (real(1.) + q) : s * s);
+                if (implicit) {
+                    drag(k) = dt * gamma;
+                }
+                else {
+                    CGR_vort(k) = gamma / (real(1.) + dt * gamma);
+                }
+            });
+        if (!damp_thermo_) {
+            return;
+        }
+    }
+
     if (!exponential) {
         // Original VVM uses the same two midpoints for both ramps, including
         // the vorticity rate evaluated at z_up. Preserve the operation order.
@@ -156,6 +265,9 @@ SpongeLayer::initialize(Core::State& state) {
                 z_mid(k), sponge_layer_base, sponge_layer_top, base_timescale, top_timescale);
         });
 
+    if (velocity_profile_ != VerticalVelocityProfile::None) {
+        return;
+    }
     Kokkos::parallel_for("assign_coefficient",
         Kokkos::RangePolicy<>(k_start_vort, nz - h),
         KOKKOS_LAMBDA(const int k) {
@@ -167,8 +279,11 @@ SpongeLayer::initialize(Core::State& state) {
 template <size_t Dim>
 void
 SpongeLayer::calculate_tendencies(
-    Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency) {
-    if ((!damp_horizontal_vort_ && (var_name == "xi" || var_name == "eta")) ||
+    Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency, Real dt) {
+    const bool horizontal = var_name == "xi" || var_name == "eta";
+    const bool curl_drag = velocity_profile_ == VerticalVelocityProfile::ExplicitW ||
+                           velocity_profile_ == VerticalVelocityProfile::SinSquared;
+    if (momentum_ || (horizontal && !damp_horizontal_vort_ && !curl_drag) ||
         (!damp_top_zeta_ && var_name == "zeta")) {
         return;
     }
@@ -204,6 +319,45 @@ SpongeLayer::calculate_tendencies(
     }
 
     if constexpr (Dim == 3) {
+        if (curl_drag && horizontal) {
+            using namespace Core::Geometry;
+            const auto w = state.get_field<3>("w").get_device_data();
+            const auto& geometry = grid_.geometry();
+            const auto u = geometry.device_view(HorizontalLocation::U);
+            const auto v = geometry.device_view(HorizontalLocation::V);
+            const VerticalCurl xi{w, v.inv_sqrt_g, geometry.dq2(), 0, 1};
+            const VerticalCurl eta{w, u.inv_sqrt_g, geometry.dq1(), 1, 0};
+            const bool first = var_name == "xi";
+            const auto diagonal = first ? v.contravariant_to_physical.a11 :
+                                          u.contravariant_to_physical.a22;
+            const auto cross = first ? u.contravariant_to_physical.a12 :
+                                       v.contravariant_to_physical.a21;
+            const bool mixed = cross.layout != GeometryFieldLayout::Constant ||
+                               cross.constant != real(0.);
+            Kokkos::parallel_for("VerticalSpongeCurl",
+                Kokkos::MDRangePolicy<Kokkos::Rank<3>>({k_start_vort, h, h}, {k_end, ny-h, nx-h}),
+                KOKKOS_LAMBDA(int k, int j, int i) {
+                    Real value = diagonal(j, i) * (first ? xi(k, j, i) : eta(k, j, i));
+                    if (mixed) {
+                        value -= first ? weighted_cross<false>(eta, cross, k, j, i) :
+                                         weighted_cross<true>(xi, cross, k, j, i);
+                    }
+                    tend(k, j, i) -= CGR_vort(k) * value;
+                });
+            return;
+        }
+        if (theta_mean_timescale_ > real(0.) && var_name == "th") {
+            const auto mean = state.get_field<3>("sponge_theta_mean").get_mutable_device_data();
+            const Real update = -std::expm1(-dt / theta_mean_timescale_);
+            Kokkos::parallel_for("SpongeThetaAnomaly",
+                Kokkos::MDRangePolicy<Kokkos::Rank<3>>({k_start_thermo, h, h}, {k_end, ny-h, nx-h}),
+                KOKKOS_LAMBDA(int k, int j, int i) {
+                    const Real anomaly = var(k, j, i) - mean(k, j, i);
+                    tend(k, j, i) -= CGR_thermo(k) * anomaly;
+                    mean(k, j, i) += update * anomaly;
+                });
+            return;
+        }
         if (var_name == "eta" && preserve_zonal_mean_eta_) {
             const int first = k_start_vort;
             if (first >= k_end) {
@@ -298,9 +452,9 @@ SpongeLayer::calculate_tendencies(
 }
 
 template void SpongeLayer::calculate_tendencies(
-    Core::State& state, const std::string& var_name, Core::Field<2ul>& out_tendency);
+    Core::State& state, const std::string& var_name, Core::Field<2ul>& out_tendency, Real dt);
 template void SpongeLayer::calculate_tendencies(
-    Core::State& state, const std::string& var_name, Core::Field<3ul>& out_tendency);
+    Core::State& state, const std::string& var_name, Core::Field<3ul>& out_tendency, Real dt);
 
 } // namespace Dynamics
 } // namespace VVM

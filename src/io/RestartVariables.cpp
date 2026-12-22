@@ -90,6 +90,7 @@ infer_restart_variables(const Utils::ConfigurationManager& config, const Core::S
         append_unique_if_present(variables.vars_2d, state, name);
     }
     append_unique_if_present(variables.vars_3d, state, "W3DNM1");
+    append_unique_if_present(variables.vars_3d, state, "sponge_theta_mean");
 
     // -------------------------------------------------------------
     // P3

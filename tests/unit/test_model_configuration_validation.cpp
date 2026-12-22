@@ -162,6 +162,27 @@ run_tests() {
     check_validation(directory, "legacy", legacy, 4, true);
     check_validation(directory, "structured", structured, 4, true);
 
+    using VVM::Core::VerticalVelocityProfile;
+    const auto check_velocity = [&](const std::string& name, const Json& options,
+                                    VerticalVelocityProfile expected) {
+        auto input = legacy;
+        input["dynamics"]["forcings"]["sponge_layer"] = options;
+        const ConfigurationManager config(write_configuration(directory, name, input).string());
+        if (VVM::Core::vertical_velocity_profile(config) != expected ||
+            VVM::Core::uses_implicit_momentum_sponge(config) !=
+                (expected == VerticalVelocityProfile::ImplicitMomentum)) {
+            throw std::runtime_error("Unexpected sponge selection in " + name);
+        }
+    };
+    Json options = {{"enable", true}};
+    check_velocity("default_sponge", options, VerticalVelocityProfile::None);
+    options["vertical_velocity_profile"] = "implicit_w";
+    check_velocity("implicit_w", options, VerticalVelocityProfile::ImplicitW);
+    options["vertical_velocity_profile"] = "implicit_momentum";
+    check_velocity("momentum", options, VerticalVelocityProfile::ImplicitMomentum);
+    options["enable"] = false;
+    check_velocity("disabled_sponge", options, VerticalVelocityProfile::None);
+
     Json invalid_profile = legacy;
     invalid_profile["dynamics"]["forcings"]["sponge_layer"] = {
         {"enable", true}, {"profile", "unknown"}, {"sponge_layer_base", 1000.}};
@@ -402,6 +423,16 @@ run_tests() {
     fields["1d"] = Json::array({"thbar", "qvbar"});
     fields["3d"] = Json::array({"th", "qv", "u", "v", "w"});
     check_validation(directory, "rll_3d_analysis", analysis, 1, true);
+    auto with_velocity = analysis;
+    auto& velocity = with_velocity["dynamics"]["forcings"]["sponge_layer"];
+    velocity["profile"] = "exponential";
+    velocity["damp_vort"] = false;
+    velocity["damp_horizontal_vort"] = false;
+    velocity["vertical_velocity_profile"] = "implicit_w";
+    check_validation(directory, "rll_implicit_w", with_velocity, 1, true);
+    velocity["vertical_velocity_profile"] = "typo";
+    check_validation(directory, "bad_vertical_profile", with_velocity, 1, false,
+        "vertical_velocity_profile");
     fields["3d"].erase(4);
     check_validation(directory, "rll_3d_missing_w", analysis, 1, false, "3d: w");
     fields["3d"].push_back("w");

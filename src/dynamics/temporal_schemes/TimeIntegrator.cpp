@@ -158,14 +158,18 @@ TimeIntegrator::step_single_stage(Core::State& state,
             }
         }
         else {
+            const auto ratio = state.has_field("cfl_dt_ratio")
+                ? state.get_field<0>("cfl_dt_ratio").get_device_data()
+                : Kokkos::View<Real>{};
             if (variable_name_ == "zeta") {
                 Kokkos::parallel_for("AdamsBashforth2_Step",
                     Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
                     KOKKOS_LAMBDA(const int j, const int i) {
+                        const Real b = ratio.data() ? real(0.5) * ratio() : real(0.5);
                         field_new_view(nz - h - 1, j, i) =
                             field_old_view(nz - h - 1, j, i) +
-                            dt * (real(1.5) * hist_now(nz - h - 1, j, i) -
-                                     real(0.5) * hist_prev(nz - h - 1, j, i));
+                            dt * ((real(1) + b) * hist_now(nz - h - 1, j, i) -
+                                     b * hist_prev(nz - h - 1, j, i));
                     });
             }
             else {
@@ -173,9 +177,10 @@ TimeIntegrator::step_single_stage(Core::State& state,
                     Kokkos::MDRangePolicy<Kokkos::Rank<3>>({k_start, h, h},
                         {k_end, ny - h, nx - h}),
                     KOKKOS_LAMBDA(const int k, const int j, const int i) {
+                        const Real b = ratio.data() ? real(0.5) * ratio() : real(0.5);
                         field_new_view(k, j, i) =
                             field_old_view(k, j, i) +
-                            dt * (real(1.5) * hist_now(k, j, i) - real(0.5) * hist_prev(k, j, i));
+                            dt * ((real(1) + b) * hist_now(k, j, i) - b * hist_prev(k, j, i));
                     });
             }
         }

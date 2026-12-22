@@ -189,7 +189,10 @@ Copy and edit this starter grid:
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `total_time_s` | real | *required* | Nonnegative end time in elapsed simulation seconds, including time before a restart. |
-| `dt_s` | real | *required* | Positive model time step in seconds. Several physics frequencies must be divisible by this value. |
+| `dt_s` | real | *required* | Fixed time step in seconds, or the maximum step when variable stepping is enabled. Several physics frequencies must be divisible by this value. |
+| `variable_dt.enable` | boolean | off | Set to `true` to adjust the step using the global CFL estimate. Required if the `variable_dt` block is present. |
+| `variable_dt.cfl_target` | real | `0.6` | Target Courant number in (0, 1]. Ignored when disabled. |
+| `variable_dt.max_step_increase_pct` | real | omitted | Set a percentage in (0, 100] to enable gradual growth and the explicit diffusion check. Omit for halving and doubling. |
 | `output_interval_s` | real | *required* | Positive output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
 | `idealized_test` | string | `"none"` | Selects initialization and, for the dynamics benchmarks, whether to diagnose winds. |
 
@@ -213,6 +216,45 @@ Copy and edit these small-run values:
   }
 }
 ```
+
+### Variable time step for RLL runs
+
+With these settings the model can select 4, 2, 1, 0.5 or 0.25 seconds.
+Set `enable` to `false` to keep the step fixed at 4 seconds.
+
+```json
+{
+  "simulation": {
+    "total_time_s": 259200,
+    "output_interval_s": 3600,
+    "dt_s": 4,
+    "variable_dt": {
+      "enable": true,
+      "cfl_target": 0.6
+    }
+  }
+}
+```
+
+Use whole seconds for `dt_s` and multiples of it for the output interval and end time.
+Leave the vertical velocity sponge off. If even `dt_s / 16` exceeds the CFL
+target, the run stops. The startup log shows the selected mode and step size.
+The `variable_dt` block takes precedence over the legacy `simulation.cfl_target`
+key. Without either setting, the step stays fixed.
+
+For gradual recovery, add `"max_step_increase_pct": 5` inside `variable_dt`.
+Each step can grow by at most 5% and can shrink immediately. The controller
+lands on output and physics times. Radiation and surface coefficients
+start at time zero in all stepping modes. With gradual recovery, P3 and Noah,
+the first step diagnoses surface fluxes without advancing the soil. Each
+completed surface interval then advances Noah once using the time-weighted
+rain and ice flux. The next interval uses the updated fluxes.
+
+With turbulence enabled, the controller also limits the estimated explicit
+diffusion number to 0.9 using the mesh and density bound and the largest
+Km or Kh. It uses the initial winds for the first estimate and the last
+computed coefficients thereafter. Keep `physics.turbulence.coefficient_cap`
+enabled for protection against increases within the current step.
 
 ## `initial_conditions`
 
@@ -414,6 +456,7 @@ Whether the model initializes prognostic fields from an existing output file.
 | `legacy_time_s` | real | *(none)* | Elapsed simulation seconds to resume from, for a file that stores no clock of its own. Explicit opt-in; warns when used. |
 | `allow_filename_time_fallback` | bool | `false` | Restores the old behaviour of deriving the restart time from the digits in the file name (`index * file_interval_s`). Warns loudly when enabled. |
 | `file_interval_s` | real | `3600.0` | Seconds represented by one numbered output index. Consulted only when `allow_filename_time_fallback` is true. |
+| `previous_dt_s` | real | required for a nonzero gradual restart | Last completed step in seconds at the checkpoint. Read it from the previous run's CFL log. |
 | `ignore_stored_step` | bool | `false` | Discard the `model_step` stored in the file and re-derive the step from `simulation.dt_s`. Use when `dt` was deliberately changed on restart. |
 | `step_index` | int | `-1` | **BP5 only.** Which ADIOS2 step of the `.bp` dataset to resume from; `-1` is the last one written. An `.h5` file holds a single time, so this key has no meaning there. |
 | `variables_to_read.1d`, `.2d`, `.3d` | list | empty | Extra registered fields to restore, in addition to the inferred state. |
@@ -468,7 +511,12 @@ By default the simulation clock comes from metadata stored **inside** the restar
 | `model_time_s` | Elapsed simulation time in seconds (`double`). |
 | `model_step` | Exact integration-step count (64-bit integer). |
 
-The model tries, in order:
+Gradual RLL restarts require both clock fields, an output boundary, and a Noah
+update boundary when Noah is active. Keep the original `dt_s` ceiling, set
+`restart.previous_dt_s`, and leave `ignore_stored_step` off. The model checks
+elapsed time against the minimum and maximum possible steps.
+
+Fixed-step runs use the following order.
 
 1. Stored time and stored step. They are cross-checked against `simulation.dt_s`; if `time` and `step * dt` disagree by more than a serialization tolerance the run stops and prints both values, the configured `dt`, the expected time and the source file. Neither value is silently preferred.
 2. Stored time alone, with `step = round(time / dt)`.
@@ -818,6 +866,7 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | `WRXMU` | real | *required* | Relaxation parameter for the vertical solver and horizontal Jacobi. With horizontal PCG it applies only to the vertical solver. Both PCG and its multigrid preconditioner use the unshifted horizontal operator. |
 | `initial_iterations` | int | *required for mapped solves* | Positive horizontal Jacobi sweep count for the first wind diagnosis. |
 | `vertical_iterations` | int | *required for mapped solves* | Positive iteration count for the mapped vertical solve. |
+| `solve_w_in_air_only` | bool | `false` | In the mapped vertical solve, start each column at the first open W level from `ITYPEW`. Keep vertical velocity and its history zero below that level. The default solves the full column. |
 | `psi_q2_plus` | real | derived | Prescribes the upper `q2` wall streamfunction in a mapped channel. The analytic RLL initializer supplies its own wall value. |
 
 To use the prognostic circulation, set `predict_top_angular_momentum` to
@@ -903,6 +952,13 @@ of the source and sets the potential's area-weighted mean to zero. In a
 free-slip latitude channel, it preserves the prescribed streamfunction
 wall values and includes their contribution in the right-hand side.
 
+At a bounded latitude on a regular latitude–longitude grid, the normal
+wind vanishes and the tangential shear is zero. With physical eastward
+wind $u$ and $h_\lambda = a\cos\phi$, the model reflects
+$u^\lambda = u/h_\lambda$ evenly across the wall. It diagnoses wall
+vorticity from the curl of the final wind using $u_\lambda = h_\lambda u$.
+Wall vorticity can therefore be nonzero even for a constant wall streamfunction.
+
 PCG checks the relative L2 residual of each Jacobian-weighted system against
 `pcg_relative_tolerance`. It recomputes the residual before accepting a
 solution. If the iteration limit is reached, the error identifies the
@@ -948,14 +1004,28 @@ continuing a run that used that profile. Both time settings are in
 | --- | --- | --- | --- |
 | `enable` | bool | `false` | Enable the upper sponge. |
 | `profile` | string | `"linear"` | Select `"linear"` or `"exponential"`. |
+| `vertical_velocity_profile` | string | `"none"` | Select `explicit_w`, `implicit_w`, `sin_squared`, or `implicit_momentum` for additional damping. |
+| `theta_mean_timescale_s` | real | omitted | With `damp_thermo` enabled, relax only potential temperature toward a local running mean. Supply a positive averaging time in seconds. The restart stores the mean. |
 | `damp_thermo` | bool | `true` | Relax `th` and `qv` toward their background profiles and damp active P3 scalars toward zero at `z_mid`. |
 | `damp_vort` | bool | `true` | Enable drag on top-boundary `zeta` and predicted top angular momentum. Also sets the default for `damp_horizontal_vort`. RLL uses the background-relative top vorticity when available. |
 | `damp_horizontal_vort` | bool | value of `damp_vort` | Relax `xi` and `eta` on interior `z_up` faces in the sponge layer. Both default to relaxation toward zero. |
 | `preserve_zonal_mean_eta` | bool | `false` | When horizontal damping is active, relax `eta` toward its global longitude mean at each latitude and height. The `xi` tendency is unchanged. |
-| `sponge_layer_base` | real | `-1` | Set explicitly when enabled, in meters at or above the lower boundary and strictly below the physical lid. |
+| `sponge_layer_base` | real | `-1` | Set explicitly in meters at or above the lower boundary and strictly below the physical lid. Omit for `implicit_momentum`. |
 | `base_timescale_s` | real | `1800` | Positive finite relaxation time at the base for the exponential profile only. |
 | `inv_CRAD` | real | `60` | Positive finite relaxation time at the top. The model takes its reciprocal to compute the rate. |
 | `top_angular_momentum_reference_m2_s` | real | omitted | Finite reference for the area-mean relative axial angular momentum at the top, in m²/s. Applies when top angular momentum prediction and `damp_vort` are enabled. |
+
+For `implicit_w`, `explicit_w` and `sin_squared`, select `profile = "exponential"`
+and disable both vorticity drags. The first option incorporates damping into
+the vertical wind solve for a spatial RLL atmosphere. The other two use a
+vorticity tendency derived from vertical velocity. For `sin_squared`, also set
+a positive `vertical_velocity_rate_s_inv`.
+
+The experimental `implicit_momentum` option also moves vertical momentum
+diffusion and surface stress into a column solve and repeats wind recovery.
+It requires RLL, turbulence and predicted top angular momentum. Disable
+thermal and vorticity damping. Set the fractional base with `nub` (default
+`0.6`). Both `horizontal_cfl_limit` and `vertical_cfl_limit` default to `false`.
 
 To damp horizontal vorticity while leaving top `zeta` and angular momentum
 free of sponge drag, set `damp_vort` to `false` and `damp_horizontal_vort`

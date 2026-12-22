@@ -347,8 +347,6 @@ run_test(const std::string& path
         }
         Kokkos::deep_copy(params.fact1_xi_eta.get_mutable_device_data(), real(1));
         Kokkos::deep_copy(params.fact2_xi_eta.get_mutable_device_data(), real(1));
-        Kokkos::deep_copy(params.fact1_zeta.get_mutable_device_data(), real(0));
-        Kokkos::deep_copy(params.fact2_zeta.get_mutable_device_data(), real(1));
         Kokkos::deep_copy(params.rdz, real(1));
         Kokkos::deep_copy(state.get_field<3>("xi_con").get_mutable_device_data(), real(1));
         Kokkos::deep_copy(state.get_field<3>("eta_con").get_mutable_device_data(), real(2));
@@ -361,15 +359,14 @@ run_test(const std::string& path
             KOKKOS_LAMBDA(int k, int y, int x) {
                 u(k, y, x) = 8 * y + k;
                 v(k, y, x) = 2 * x + 2 * k;
-                w(k, y, x) = 2 * x + y;
+                w(k, y, x) = k == top ? real(0) : Real(2 * x + y);
             });
-        // Contract the physical symmetric velocity gradient, then map back
-        // and remove the horizontal stretching contribution (zero here).
-        const Real curl = real(1.515625) - 2 * real(1.0625);
+        // The stored eta is minus the second contravariant curl component.
         const Real ref[] = {
-            (real(0.78125) * curl - 2 * (4 + real(1.515625) * curl) + real(2.3203125)) / 2,
-            (2 * real(-0.78125) * curl - (2 - real(1.0625) * curl) - real(1.484375)) / 2,
-            (real(3.625) - 2 * real(4.0625)) / 4};
+            -real(2) * 2 + real(1),
+            -(real(1) + real(2)),
+            // Rigid lid: only the lower interface contributes, with half weight.
+            (real(1) - 2 * real(0.25)) / 2};
         Vorticity operation(grid.geometry());
         Core::Field<3> term("affine_twisting", dims);
         const char* names[] = {"xi", "eta", "zeta"};
@@ -653,32 +650,143 @@ run_test(const std::string& path
         for (auto name : {"u_con", "v_con"}) {
             state.get_field<3>(name).set_to_zero();
         }
-        Kokkos::deep_copy(params.fact1_zeta.get_mutable_device_data(), real(0));
-        Kokkos::deep_copy(params.fact2_zeta.get_mutable_device_data(), real(1));
+        Kokkos::deep_copy(params.rdz, real(1));
         Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(0.25));
         Kokkos::deep_copy(state.get_field<3>("xi_con").get_mutable_device_data(), real(0.125));
         Kokkos::deep_copy(state.get_field<3>("eta_con").get_mutable_device_data(), real(0.0625));
         const auto w = state.get_field<3>("w").get_mutable_device_data();
-        Kokkos::View<Real*> expected("twisting_reference", 3);
         Kokkos::parallel_for("SetTwistingW",
             Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {dims[0], dims[1], dims[2]}),
             KOKKOS_LAMBDA(int k, int y, int x) {
                 w(k, y, x) = k < top ? Real(2 * x + y) : real(0);
             });
-        Kokkos::parallel_for("ReferenceTwisting", 1, KOKKOS_LAMBDA(int) {
-            expected(0) = real(0.0625) * (real(1) / gu.g_cov.a11(j, i) +
-                real(1) / gu.g_cov.a11(j + 1, i)) * real(2) / dx;
-            expected(1) = -real(0.125) / (gv.g_cov.a22(j, i) * dy);
-            expected(2) = real(0.25) * (real(0.125) * real(2) / dx - real(0.0625) / dy);
-        });
-        const auto ref = Kokkos::create_mirror_view_and_copy(Kokkos::HostSpace(), expected);
+        const Real ref[] = {real(0), real(0),
+            real(0.5) * (real(0.125) * real(2) / dx - std::cos(dy / 2) * real(0.0625) / dy)};
         for (int n = 0; n < 3; ++n) {
             part.set_to_zero();
             reference.add_from_canonical_state(
                 state, grid, params, part, equations[n], Vorticity::Term::Twisting);
             const Real value = part.get_host_data()(n == 2 ? top : h + 1, j, i);
-            require(std::abs(value - ref(n)) < real(128) * std::numeric_limits<Real>::epsilon() *
-                        std::abs(ref(n)), "Takacs twisting lost the w gradient or VVM eta sign");
+            require(std::abs(value - ref[n]) <= real(128) * std::numeric_limits<Real>::epsilon() *
+                        std::abs(ref[n]), "wrong RLL twisting with zero horizontal velocity");
+        }
+
+        // With unit density, constant vorticity and no horizontal flow,
+        // vertical transport and stretching must cancel locally at the lid.
+        Kokkos::deep_copy(state.get_field<2>("f_2d").get_mutable_device_data(), real(0.25));
+        for (bool planetary : {false, true}) {
+            part.set_to_zero();
+            if (!planetary) {
+                reference.add_from_canonical_state(
+                    state, grid, params, part, "zeta", Vorticity::Term::Transport);
+            }
+            reference.add_from_canonical_state(state, grid, params, part, "zeta",
+                planetary ? Vorticity::Term::Planetary : Vorticity::Term::Stretching);
+            const auto residual = part.get_host_data();
+            for (int y = h; y < dims[1] - h; ++y) {
+                for (int x = h; x < dims[2] - h; ++x) {
+                    const Real scale = real(0.25) * (2 * x + y + real(1.5));
+                    require(std::abs(residual(top, y, x)) <=
+                            32 * std::numeric_limits<Real>::epsilon() * scale,
+                        "top vertical transport and stretching are inconsistent");
+                }
+            }
+        }
+
+        const auto u = state.get_field<3>("u_con").get_mutable_device_data();
+        const auto v = state.get_field<3>("v_con").get_mutable_device_data();
+        const auto xi = state.get_field<3>("xi_con").get_mutable_device_data();
+        const auto eta = state.get_field<3>("eta_con").get_mutable_device_data();
+        const auto zeta = state.get_field<3>("zeta").get_mutable_device_data();
+        // In the interior, J v is independent of latitude and w is independent of z.
+        // With u = 0, even a nonzero curl must give exactly zero xi twisting.
+        Kokkos::parallel_for("RLLMeridionalFlow",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {dims[0], dims[1], dims[2]}),
+            KOKKOS_LAMBDA(int k, int y, int x) {
+                const Real inv_j = gv.inv_sqrt_g(y, x);
+                v(k, y, x) = x * inv_j;
+                xi(k, y, x) = inv_j / dy;
+                eta(k, y, x) = 2 * gu.inv_sqrt_g(y, x) / dx;
+                zeta(k, y, x) = gv.g_cov.a22(y, x) * inv_j * inv_j / dx;
+            });
+        part.set_to_zero();
+        reference.add_from_canonical_state(
+            state, grid, params, part, "xi", Vorticity::Term::Twisting);
+        const auto twist = part.get_host_data();
+        for (int y = h; y < dims[1] - h; ++y) {
+            require(twist(h + 1, y, i) == real(0), "spurious xi twisting with u = 0");
+        }
+
+        // Test the staggered product rule with curl-consistent shear, including w = 0.
+        for (int scale : {0, 1}) {
+            Kokkos::parallel_for("RLLVerticalShear",
+                Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {dims[0], dims[1], dims[2]}),
+                KOKKOS_LAMBDA(int k, int y, int x) {
+                    const Real du = (y + 1) / dx, dv = (3 * x + 1) / dy;
+                    u(k, y, x) = k * du / gu.g_cov.a11(y, x);
+                    v(k, y, x) = k * dv / gv.g_cov.a22(y, x);
+                    w(k, y, x) = k < top ? Real(scale * (2 * x + y)) : real(0);
+                    xi(k, y, x) = (scale / dy - dv) * gv.inv_sqrt_g(y, x);
+                    eta(k, y, x) = (2 * scale / dx - du) * gu.inv_sqrt_g(y, x);
+                });
+            part.set_to_zero();
+            reference.add_from_canonical_state(
+                state, grid, params, part, "zeta", Vorticity::Term::Twisting);
+            const auto result = part.get_host_data();
+            for (int y = h; y < dims[1] - h; ++y) {
+                const Real radius = real(6371220);
+                const Real phi = (y - h + 1 - (dims[1] - 2 * h) / 2) * dy;
+                const Real jac = radius * radius * std::cos(phi);
+                for (int x = h; x < dims[2] - h; ++x) {
+                    const Real xw = (scale - 3 * x - 1) / dy, xe = xw - 3 / dy;
+                    const Real ys = (2 * scale - y - 1) / dx, yn = ys - 1 / dx;
+                    const Real wz = scale * (2 * x + y + real(1.5));
+                    const Real div = (xe - xw) / dx - (yn - ys) / dy;
+                    const Real flux = (xe * (wz + scale) - xw * (wz - scale)) / dx -
+                        (yn * (wz + real(0.5) * scale) - ys * (wz - real(0.5) * scale)) / dy;
+                    const Real actual = 2 * jac * result(top, y, x) + wz * div;
+                    require(std::abs(actual - flux) <= 128 * std::numeric_limits<Real>::epsilon() *
+                                (std::abs(flux) + std::abs(wz * div)),
+                        "RLL lid twisting violates the vorticity flux product rule");
+                }
+            }
+        }
+
+        // With stratified density, f/rho varies vertically even though f does not.
+        // Both signs of w must leave only the horizontal flux of f at the lid.
+        auto rho = state.get_field<1>("rhobar").get_host_data();
+        auto rho_up = state.get_field<1>("rhobar_up").get_host_data();
+        for (int k = 0; k < dims[0]; ++k) {
+            rho(k) = real(1) / (k + real(1));
+            rho_up(k) = real(1) / (k + real(1.5));
+        }
+        Kokkos::deep_copy(state.get_field<1>("rhobar").get_mutable_device_data(), rho);
+        Kokkos::deep_copy(state.get_field<1>("rhobar_up").get_mutable_device_data(), rho_up);
+        Kokkos::deep_copy(u, real(0));
+        const auto f = state.get_field<2>("f_2d").get_mutable_device_data();
+        for (int flow : {0, 1}) {
+            Kokkos::parallel_for("LidPlanetaryFlux",
+                Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {dims[1], dims[2]}),
+                KOKKOS_LAMBDA(int y, int x) {
+                    f(y, x) = Real(y);
+                    v(top, y, x) = flow * gv.inv_sqrt_g(y, x);
+                    w(top - 2, y, x) = real(0);
+                    w(top - 1, y, x) = x % 4 < 2 ? real(1) : real(-1);
+                });
+            part.set_to_zero();
+            reference.add_from_canonical_state(
+                state, grid, params, part, "zeta", Vorticity::Term::Planetary);
+            const auto actual = part.get_host_data();
+            for (int y = h; y < dims[1] - h; ++y) {
+                const Real phi = (y - h + 1 - (dims[1] - 2 * h) / 2) * dy;
+                const Real jac = real(6371220) * real(6371220) * std::cos(phi);
+                const Real expected = -flow / (jac * dy);
+                for (int x = h; x < dims[2] - h; ++x) {
+                    require(std::abs(actual(top, y, x) - expected) <=
+                                128 * std::numeric_limits<Real>::epsilon() * std::abs(expected),
+                        "top planetary tendency must equal the horizontal flux divergence alone");
+                }
+            }
         }
     }
 

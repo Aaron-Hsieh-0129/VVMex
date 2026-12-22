@@ -1,0 +1,81 @@
+diff --git a/cleopy/gbxboundariesbinary_src/read_gbxboundaries.py b/cleopy/gbxboundariesbinary_src/read_gbxboundaries.py
+index cf459234..0a8c6d2e 100644
+--- a/cleopy/gbxboundariesbinary_src/read_gbxboundaries.py
++++ b/cleopy/gbxboundariesbinary_src/read_gbxboundaries.py
+@@ -17,5 +17,4 @@ File Description:
+
+ import numpy as np
+-import matplotlib.pyplot as plt
+ from pathlib import Path
+
+@@ -204,4 +203,6 @@ def plot_gridboxboundaries(
+     savelabel="",
+ ):
++    import matplotlib.pyplot as plt
++
+     plt.rcParams.update({"font.size": 14})
+
+diff --git a/cleopy/geninitconds.py b/cleopy/geninitconds.py
+index aa96291b..fd898961 100644
+--- a/cleopy/geninitconds.py
++++ b/cleopy/geninitconds.py
+@@ -18,7 +18,4 @@ Script to help with generating and plotting input files
+
+
+-import matplotlib.pyplot as plt
+-
+-
+ def generate_gridbox_boundaries(
+     grid_filename,
+@@ -44,4 +41,6 @@ def generate_gridbox_boundaries(
+
+     if any(isfigures):
++        import matplotlib.pyplot as plt
++
+         rgrid.plot_gridboxboundaries(
+             constants_filename,
+@@ -93,4 +92,6 @@ def generate_initial_superdroplet_conditions(
+
+     if any(isfigures):
++        import matplotlib.pyplot as plt
++
+         rsupers.plot_initGBxs_distribs(
+             config_filename,
+@@ -132,4 +133,6 @@ def generate_thermodynamics_conditions_fromfile(
+
+     if any(isfigures):
++        import matplotlib.pyplot as plt
++
+         rthermo.plot_thermodynamics(
+             constants_filename,
+diff --git a/cleopy/initsuperdropsbinary_src/read_initsuperdrops.py b/cleopy/initsuperdropsbinary_src/read_initsuperdrops.py
+index 5a78aa16..b7093f1e 100644
+--- a/cleopy/initsuperdropsbinary_src/read_initsuperdrops.py
++++ b/cleopy/initsuperdropsbinary_src/read_initsuperdrops.py
+@@ -17,5 +17,4 @@ File Description:
+
+ import numpy as np
+-import matplotlib.pyplot as plt
+
+ from .create_initsuperdrops import initsupers_inputsdict, ManyAttrs
+@@ -158,4 +157,6 @@ def print_initsupers_infos(
+
+ def plot_initdistribs(attrs, gbxvols, gbxidxs):
++    import matplotlib.pyplot as plt
++
+     plt.rcParams.update({"font.size": 14})
+     fig, axs = figure_setup(attrs.coord3, attrs.coord1, attrs.coord2)
+@@ -222,4 +223,6 @@ def plot_initGBxs_attrdistribs(
+
+ def figure_setup(coord3, coord1, coord2):
++    import matplotlib.pyplot as plt
++
+     ncoords = 3 - sum(not x.any() for x in [coord3, coord2, coord1])
+
+@@ -432,4 +435,6 @@ def plot_initGBxs_dropletmasses(
+
+ def plot_massdistribs(attrs, gbxvols, gbxidxs, RHO_L, RHO_SOL):
++    import matplotlib.pyplot as plt
++
+     plt.rcParams.update({"font.size": 14})
+     fig, axs = plt.subplots(nrows=1, ncols=3, figsize=(14, 4))

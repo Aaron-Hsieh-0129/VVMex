@@ -20,7 +20,7 @@ namespace VVM::Dynamics::Operators {
 //
 // Horizontal tendencies cover [halo, top); zeta is evaluated only at top.
 // The caller owns rigid-lid/terrain masks, halo exchange and topology.
-// Relative twisting uses the Takacs deformation form in the local basis.
+// Twisting uses direct velocity gradients at the staggered vorticity locations.
 // Construction/prepare_execution must precede CUDA graph capture.
 class GeneralizedVorticityTendency {
 public:

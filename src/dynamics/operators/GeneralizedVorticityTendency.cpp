@@ -1,7 +1,5 @@
 #include "dynamics/operators/GeneralizedVorticityTendency.hpp"
 
-#include "core/geometry/StaggeredVectorTransform.hpp"
-
 #include <cstddef>
 #include <stdexcept>
 #include <type_traits>
@@ -139,159 +137,6 @@ bind_horizontal_deformation_fields(const Core::State& state, const Core::Paramet
     return fields;
 }
 
-// In the component transport equation, twice the velocity gradient can
-// be replaced in the vorticity contraction by
-// 2 d_b u^a + g^ac (d_c u_b - d_b u_c). The antisymmetric term contracts
-// to zero with the curl. Its diagonal terms matter on a skew grid.
-struct TakacsTwistingFunctor {
-    CanonicalHorizontalDeformationFields f;
-    Volume w, output;
-    using Field = Core::Geometry::GeometryField2D;
-    Field g11_u, g12_u, g12_v, g22_v;
-    Core::Geometry::InverseMetricCoefficient g12inv_u, g21inv_v, g12inv_z, g21inv_z;
-    Field g11_z, g12_z, g22_z;
-    Kokkos::View<Real> fact1_zeta, fact2_zeta;
-    Real rdx, rdy;
-    int component;
-    bool evaluate = true;
-
-    KOKKOS_INLINE_FUNCTION Real
-    dw1(int k, int j, int i) const {
-        return (w(k, j, i + 1) - w(k, j, i)) * rdx;
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    dw2(int k, int j, int i) const {
-        return (w(k, j + 1, i) - w(k, j, i)) * rdy;
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    raised_eta(int k, int j, int i) const {
-        const Real d1 = dw1(k, j, i);
-        const Real d2 = real(0.25) * (dw2(k, j, i) + dw2(k, j - 1, i) +
-            dw2(k, j, i + 1) + dw2(k, j - 1, i + 1));
-        const Real dz = g11_u(j, i) * (f.u1(k + 1, j, i) - f.u1(k, j, i)) * f.inverse_spacing(k);
-        return (d1 + dz) / g11_u(j, i) +
-               g12inv_u(j, i) * (d2 - g12_u(j, i) * d1 / g11_u(j, i));
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    raised_xi(int k, int j, int i) const {
-        const Real d2 = dw2(k, j, i);
-        const Real d1 = real(0.25) * (dw1(k, j, i) + dw1(k, j, i - 1) +
-            dw1(k, j + 1, i) + dw1(k, j + 1, i - 1));
-        const Real dz = g22_v(j, i) * (f.u2(k + 1, j, i) - f.u2(k, j, i)) * f.inverse_spacing(k);
-        return (d2 + dz) / g22_v(j, i) +
-               g21inv_v(j, i) * (d1 - g12_v(j, i) * d2 / g22_v(j, i));
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    cross_u(int k, int j, int i) const {
-        return Core::Geometry::weighted_cross<true>(f.u2, g12_v, k, j, i);
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    cross_v(int k, int j, int i) const {
-        return Core::Geometry::weighted_cross<false>(f.u1, g12_u, k, j, i);
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    r_eta(int k, int j, int i) const {
-        return dw1(k, j, i) +
-               g11_u(j, i) * (f.u1(k + 1, j, i) - f.u1(k, j, i)) * f.inverse_spacing(k) +
-               (cross_u(k + 1, j, i) - cross_u(k, j, i)) * f.inverse_spacing(k);
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    r_xi(int k, int j, int i) const {
-        return dw2(k, j, i) +
-               g22_v(j, i) * (f.u2(k + 1, j, i) - f.u2(k, j, i)) * f.inverse_spacing(k) +
-               (cross_v(k + 1, j, i) - cross_v(k, j, i)) * f.inverse_spacing(k);
-    }
-
-    struct HorizontalShear {
-        Real cross, diagonal;
-    };
-
-    template <bool First>
-    KOKKOS_INLINE_FUNCTION HorizontalShear
-    horizontal(int k, int j, int i) const {
-        const Real south = f.u1(k, j, i), north = f.u1(k, j + 1, i);
-        const Real west = f.u2(k, j, i), east = f.u2(k, j, i + 1);
-        const Real g11 = g11_z(j, i), g22 = g22_z(j, i);
-        const Real du = g11 * (north - south) * rdy;
-        const Real dv = g22 * (east - west) * rdx;
-        const Real correction =
-            ((g22_v(j, i + 1) - g22) * east - (g22_v(j, i) - g22) * west) * rdx -
-            ((g11_u(j + 1, i) - g11) * north - (g11_u(j, i) - g11) * south) * rdy +
-            (cross_v(k, j, i + 1) - cross_v(k, j, i)) * rdx -
-            (cross_u(k, j + 1, i) - cross_u(k, j, i)) * rdy;
-        const Real curl = dv - du + correction;
-        const Real g12 = g12inv_z(j, i), g21 = g21inv_z(j, i);
-        // Expand g^11 and g^22 using g^ai g_ib = delta^a_b to keep the
-        // symmetric shear in the same order as the original Takacs stencil.
-        if constexpr (First) {
-            return {(du + dv + correction - g12 * g12_z(j, i) * curl) / g11, -g12 * curl};
-        }
-        return {(du + dv - correction + g21 * g12_z(j, i) * curl) / g22, g21 * curl};
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    xi_pair(int k, int j, int i) const {
-        return f.omega1_over_rho(k, j, i) + f.omega1_over_rho(k, j, i + 1);
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    eta_pair(int k, int j, int i) const {
-        return -f.omega2_over_rho(k, j, i) - f.omega2_over_rho(k, j + 1, i);
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    zeta_pair(int k, int j, int i) const {
-        return f.rho_up(k) * (f.omega3_over_rho(k, j, i) + f.omega3_over_rho(k + 1, j, i));
-    }
-
-    KOKKOS_INLINE_FUNCTION Real
-    top_term(int k, int j, int i) const {
-        return xi_pair(k, j, i) * (r_eta(k, j, i) + r_eta(k, j + 1, i)) -
-               eta_pair(k, j, i) * (r_xi(k, j, i) + r_xi(k, j, i + 1));
-    }
-
-    KOKKOS_INLINE_FUNCTION void
-    operator()(int k, int j, int i) const {
-        if (!evaluate) {
-            return;
-        }
-        Real value = real(0.0);
-        if (component == 0) {
-            for (int ii = i - 1; ii <= i; ++ii) {
-                const auto lo = horizontal<true>(k, j, ii);
-                const auto hi = horizontal<true>(k + 1, j, ii);
-                const Real cross = f.fn2(k) * lo.cross + f.fn1(k) * hi.cross;
-                const Real diag = f.fn2(k) * lo.diagonal + f.fn1(k) * hi.diagonal;
-                const Real re = raised_eta(k, j, ii) + raised_eta(k, j + 1, ii);
-                value += -eta_pair(k, j, ii) * cross + zeta_pair(k, j, ii) * re +
-                         xi_pair(k, j, ii) * diag;
-            }
-        }
-        else if (component == 1) {
-            for (int jj = j - 1; jj <= j; ++jj) {
-                const auto lo = horizontal<false>(k, jj, i);
-                const auto hi = horizontal<false>(k + 1, jj, i);
-                const Real cross = f.fn2(k) * lo.cross + f.fn1(k) * hi.cross;
-                const Real diag = f.fn2(k) * lo.diagonal + f.fn1(k) * hi.diagonal;
-                const Real rx = raised_xi(k, jj, i) + raised_xi(k, jj, i + 1);
-                value -= xi_pair(k, jj, i) * cross + zeta_pair(k, jj, i) * rx -
-                         eta_pair(k, jj, i) * diag;
-            }
-        }
-        else {
-            value = fact1_zeta() * top_term(k, j, i) + fact2_zeta() * top_term(k - 1, j, i);
-        }
-        output(k, j, i) += real(0.0625) * value;
-    }
-};
-
 struct TopFields : CanonicalVorticityFields {
     Volume u1, u2, w;
     InverseSpacing inverse_spacing_mid, inverse_spacing_up;
@@ -366,7 +211,9 @@ struct HorizontalDeformationFunctor {
         const auto t = first_component ? deformation.calculate_omega1_at_v(fields, k, j, i)
                                        : deformation.calculate_omega2_at_u(fields, k, j, i);
 
-        const Real value = SelectedTerm == Term::Stretching ? t.stretching : t.planetary;
+        const Real value = SelectedTerm == Term::Stretching ? t.stretching
+                           : SelectedTerm == Term::Twisting ? t.twisting
+                                                            : t.planetary;
 
         const Real sign = first_component ? real(1.0) : real(-1.0);
 
@@ -400,10 +247,10 @@ struct TopTendencyFunctor {
             value = t.q1 + t.q2 + t.vertical;
         }
 
-        if constexpr (SelectedTerm != Term::Transport) {
+        if constexpr (SelectedTerm == Term::Stretching || SelectedTerm == Term::Twisting) {
             const auto t = deformation.calculate_at_z(fields, k, j, i);
 
-            value += SelectedTerm == Term::Stretching ? t.stretching : t.planetary;
+            value += SelectedTerm == Term::Stretching ? t.stretching : t.twisting;
         }
 
         output(k, j, i) += value;
@@ -415,13 +262,6 @@ void
 prepare_term_execution() {
     const auto policy = Kokkos::Experimental::require(Policy({0, 0, 0}, {1, 1, 1}),
         Kokkos::Experimental::WorkItemProperty::HintLightWeight);
-
-    if constexpr (SelectedTerm == Term::Twisting) {
-        TakacsTwistingFunctor twisting{};
-        twisting.evaluate = false;
-        Kokkos::parallel_for("PrepareTakacsTwisting", policy, twisting);
-        return;
-    }
 
     if constexpr (SelectedTerm != Term::Transport) {
         HorizontalDeformationFunctor<SelectedTerm> preparation{};
@@ -521,39 +361,6 @@ GeneralizedVorticityTendency::add_from_canonical_state(const Core::State& state,
                                     "not match the Grid extent.");
     }
 
-    using Core::Geometry::HorizontalLocation;
-    const auto& geometry = grid.geometry();
-    if (term == Term::Twisting) {
-        const auto gu = geometry.device_view(HorizontalLocation::U);
-        const auto gv = geometry.device_view(HorizontalLocation::V);
-        const auto gz = geometry.device_view(HorizontalLocation::Z);
-        const int begin = component == 2 ? top : h;
-        const int end = component == 2 ? top + 1 : top;
-        Kokkos::parallel_for("TakacsTwisting",
-            Kokkos::Experimental::require(Policy({begin, h, h}, {end, ny - h, nx - h}),
-                Kokkos::Experimental::WorkItemProperty::HintLightWeight),
-            TakacsTwistingFunctor{bind_horizontal_deformation_fields(state, params),
-                state.get_field<3>("w").get_device_data(),
-                output.get_mutable_device_data(),
-                gu.g_cov.a11,
-                gu.g_cov.a12,
-                gv.g_cov.a12,
-                gv.g_cov.a22,
-                {gu.sqrt_g_g_contra.a12, gu.inv_sqrt_g},
-                {gv.sqrt_g_g_contra.a21, gv.inv_sqrt_g},
-                {gz.sqrt_g_g_contra.a12, gz.inv_sqrt_g},
-                {gz.sqrt_g_g_contra.a21, gz.inv_sqrt_g},
-                gz.g_cov.a11,
-                gz.g_cov.a12,
-                gz.g_cov.a22,
-                params.fact1_zeta.get_device_data(),
-                params.fact2_zeta.get_device_data(),
-                gu.rdq1,
-                gv.rdq2,
-                component});
-        return;
-    }
-
     if (component != 2) {
         const auto policy = Kokkos::Experimental::require(Policy({h, h, h}, {top, ny - h, nx - h}),
             Kokkos::Experimental::WorkItemProperty::HintLightWeight);
@@ -583,6 +390,7 @@ GeneralizedVorticityTendency::add_from_canonical_state(const Core::State& state,
                 launch(std::integral_constant<Term, Term::Stretching>{});
                 break;
             case Term::Twisting:
+                launch(std::integral_constant<Term, Term::Twisting>{});
                 break;
             case Term::Planetary:
                 launch(std::integral_constant<Term, Term::Planetary>{});
@@ -613,6 +421,7 @@ GeneralizedVorticityTendency::add_from_canonical_state(const Core::State& state,
         launch(std::integral_constant<Term, Term::Stretching>{});
         break;
     case Term::Twisting:
+        launch(std::integral_constant<Term, Term::Twisting>{});
         break;
     case Term::Planetary:
         launch(std::integral_constant<Term, Term::Planetary>{});

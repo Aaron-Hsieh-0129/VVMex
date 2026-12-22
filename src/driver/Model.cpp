@@ -1,5 +1,6 @@
 #include "Model.hpp"
 #include "physics/cleo/VVM_cleo_process_interface.hpp"
+#include "utils/AdaptiveTimeStep.hpp"
 #include "utils/ProcessScheduling.hpp"
 #include "utils/Timer.hpp"
 
@@ -252,7 +253,7 @@ Model::init() {
     }
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
         bc_manager_.apply_horizontal_vorticity_bcs(state_.get_field<3>("xi_con"),
-            state_.get_field<3>("eta_con"));
+            state_.get_field<3>("eta_con"), state_.get_field<3>("w"));
         bc_manager_.apply_vorticity_bc(state_.get_field<3>("xi_con"));
         bc_manager_.apply_vorticity_bc(state_.get_field<3>("eta_con"));
         dycore_->sync_physical_horizontal_vorticity_from_contravariant();
@@ -292,7 +293,7 @@ Model::apply_physical_vorticity_boundaries() {
     for (const auto& target : dynamics_boundary_targets_) {
         if (target.name == "zeta") {
             if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
-                bc_manager_.apply_horizontal_bcs(*target.field);
+                bc_manager_.apply_zeta_bcs(*target.field, state_.get_field<3>("u"));
             }
             // Top zeta is the streamfunction RHS on the highest wind level.
             bc_manager_.apply_zero_gradient(*target.field);
@@ -373,6 +374,18 @@ Model::ensure_field_cache() {
     field_cache_ready_ = true;
 }
 
+double
+Model::next_physics_time(double time, double base) const {
+    return Utils::next_physics_time(time, base, radiation_ ? rad_freq_in_steps_ : 0,
+        enable_surface_process_ ? surface_process_steps_ : 0);
+}
+
+Real
+Model::enable_gradual_steps(Real dt) {
+    gradual_steps_ = true;
+    return turbulence_ ? turbulence_->prepare_diffusion_step(state_, dt) : real(0);
+}
+
 void
 Model::run_step(VVM::Real dt) {
     ensure_field_cache();
@@ -386,6 +399,12 @@ Model::run_step(VVM::Real dt) {
 
     size_t current_step = state_.get_step();
     VVM::Real current_time = state_.get_time();
+    bool physics_tick = true;
+    if (state_.has_field("cfl_dt_ratio")) {
+        const auto base = config_.get_value<VVM::Real>("simulation.dt_s");
+        current_step = static_cast<size_t>(current_time / base);
+        physics_tick = current_time == current_step * base;
+    }
 
     if (lateral_boundary_nudging_) {
         VVM::Utils::Timer timer("lateral_boundary_nudging");
@@ -408,7 +427,7 @@ Model::run_step(VVM::Real dt) {
         VVM::Utils::Timer timer("radiation");
 
         // Update net heating used for calculating th tendency
-        if (Utils::is_process_step(current_step, rad_freq_in_steps_)) {
+        if (physics_tick && Utils::is_process_step(current_step, rad_freq_in_steps_)) {
             radiation_->run(state_, dt);
         }
 
@@ -471,33 +490,16 @@ Model::run_step(VVM::Real dt) {
 
     // Surface process (sea/land/ice)
     if (enable_surface_process_) {
-        // FIXME: (surface-scheduling): this is the v1.0.0 schedule, kept on purpose
-        // so results stay reproducible for the paper under review. It is wrong:
-        // it fires at 1, N+1, 2N+1, ... and skips step 0 for N of 24 and 120, so
-        // the first step runs with zero surface fluxes -- calculate_tendencies()
-        // below reads sfc_flux_*, and compute_coefficients() is their only writer.
-        //
-        // The fix is to swap this one line for
-        //     Utils::is_process_step(current_step, surface_process_steps_)
-        // which gives 0, N, 2N, ... and matches radiation above. It changes every
-        // surface case's answers, so regenerate tests/references/ in the same
-        // commit (check_output.py --update). See utils/ProcessScheduling.hpp.
-        // So do this in the furture:
-        // const bool is_compute_step = Utils::is_process_step(current_step, surface_process_steps_);
         const bool is_compute_step =
-            Utils::is_legacy_surface_compute_step(current_step, surface_process_steps_);
+            physics_tick && Utils::is_process_step(current_step, surface_process_steps_);
+        const bool integrate_rain = gradual_steps_ && land_ && p3_;
         if (is_compute_step) {
-            // NOTE: Even the configuration specified tco_ocean model which is not from surface_, surface_ stil calculates surface friction for xi and eta.
-            // note that the dt for land module should be calling time step because the soil T needs to be updated
-            if (land_) {
+            if (land_ && (!integrate_rain || current_time == 0)) {
                 VVM::Utils::Timer timer("land");
-                land_->run(surface_process_s_);
+                land_->run(surface_process_s_, /*fluxes_only=*/integrate_rain);
             }
-
-            {
-                VVM::Utils::Timer timer("surface");
-                surface_->compute_coefficients(state_);
-            }
+            VVM::Utils::Timer timer("surface");
+            surface_->compute_coefficients(state_);
         }
 
         for (const auto& target : surface_thermo_targets_) {
@@ -511,6 +513,16 @@ Model::run_step(VVM::Real dt) {
             if (land_) {
                 VVM::Utils::Timer timer("land");
                 land_->calculate_tendencies(target.name, *target.fe_3d);
+            }
+        }
+
+        // Use the same heat, moisture and stress coefficients for the entire interval.
+        // The completed rain integral drives Noah for the next set of fluxes.
+        if (integrate_rain) {
+            VVM::Utils::Timer timer("land");
+            land_->accumulate_precipitation(dt, surface_process_s_);
+            if (std::fmod(current_time + dt, surface_process_s_) == 0) {
+                land_->run(surface_process_s_);
             }
         }
     }
@@ -531,7 +543,7 @@ Model::run_step(VVM::Real dt) {
         VVM::Utils::Timer timer("sponge_layer");
         for (const auto& target : sponge_thermo_targets_) {
             target.fe_3d->set_to_zero();
-            sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d);
+            sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d, dt);
 
             VVM::Dynamics::TimeIntegrator::apply_forward_update(*target.field,
                 target.name,
@@ -609,7 +621,7 @@ Model::run_step(VVM::Real dt) {
         }
     }
 
-    if (enable_surface_process_) {
+    if (enable_surface_process_ && !(sponge_layer_ && sponge_layer_->uses_implicit_momentum())) {
         VVM::Utils::Timer timer("surface");
         for (const auto& target : surface_dynamics_targets_) {
             if (!turbulence_) {
@@ -644,7 +656,7 @@ Model::run_step(VVM::Real dt) {
         for (const auto& target : sponge_dynamics_targets_) {
             if (target.fe_2d != nullptr) {
                 target.fe_2d->set_to_zero();
-                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_2d);
+                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_2d, dt);
                 VVM::Dynamics::TimeIntegrator::apply_forward_update(*target.field,
                     target.name,
                     grid_,
@@ -653,7 +665,7 @@ Model::run_step(VVM::Real dt) {
             }
             else {
                 target.fe_3d->set_to_zero();
-                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d);
+                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d, dt);
                 VVM::Dynamics::TimeIntegrator::apply_forward_update(*target.field,
                     target.name,
                     grid_,
@@ -687,6 +699,10 @@ Model::run_step(VVM::Real dt) {
                 area_mean_nudging_->apply_uvtopmn(state_, dt);
             }
             dycore_->compute_wind_fields();
+        }
+        if (sponge_layer_ && sponge_layer_->uses_implicit_momentum()) {
+            VVM::Utils::Timer timer("implicit_momentum_sponge");
+            sponge_layer_->apply_implicit_momentum(*dycore_, bc_manager_, dt);
         }
         report(Stage::AfterWind);
     }

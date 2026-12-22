@@ -31,6 +31,11 @@ validate_model_numerical_configuration(const Utils::ConfigurationManager& config
     }
     else if (config.get_value<bool>("dynamics.forcings.sponge_layer.enable", false)) {
         sponge_profile(config);
+        const auto velocity = vertical_velocity_profile(config);
+        if (velocity == VerticalVelocityProfile::ImplicitW ||
+            velocity == VerticalVelocityProfile::ImplicitMomentum) {
+            throw std::runtime_error("Implicit sponge options require a regular latitude-longitude grid.");
+        }
     }
     if (horizontal.geometry.kind != Geometry::GeometryKind::Cartesian &&
         horizontal.topology.q1 != HorizontalEdgeTopology::Periodic) {

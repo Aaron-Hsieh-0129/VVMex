@@ -22,7 +22,6 @@ struct TopDeformationTerms {
 //   omega1_over_rho       omega^1/rho_up at V, vertical interfaces
 //   omega2_over_rho       omega^2/rho_up at U, vertical interfaces
 //   omega3_over_rho       relative omega^3/rho at Z, wind levels
-//   f3_at_z               vertical planetary vorticity, NOT divided by rho
 //   rho, rho_up           reference density at wind/interface levels
 //   inverse_spacing_mid   inverse vertical spacing at wind levels
 //   inverse_spacing_up    inverse vertical spacing at interfaces
@@ -37,11 +36,11 @@ struct TopDeformationTerms {
 // and positive finite used densities and vertical spacings.
 //
 // Output is an unnormalized omega^3 tendency, equal to physical vertical
-// vorticity tendency in this horizontal-only coordinate. Planetary gives
-// stretching only; add planetary transport exactly once outside this
-// operator. Horizontal planetary components are not included.
+// vorticity tendency in this horizontal-only coordinate. Planetary stretching
+// cancels vertical transport of f in GeneralizedTopTransport.
 // No allocation, field mutation, launch, communication or synchronization.
 struct GeneralizedTopDeformationDeviceView {
+    Core::Geometry::GeometryField2D jacobian_t, jacobian_u, jacobian_v, inv_jacobian_z;
     Real dq1 = real(0.0);
     Real dq2 = real(0.0);
 
@@ -50,8 +49,11 @@ struct GeneralizedTopDeformationDeviceView {
     calculate_at_z(const Fields& fields, int k_top, int j, int i) const noexcept {
         const int lower = k_top - 1;
 
-        const Real left_w = fields.w(lower, j, i) + fields.w(lower, j + 1, i);
-        const Real right_w = fields.w(lower, j, i + 1) + fields.w(lower, j + 1, i + 1);
+        // Use the same vertical flux weights as the transport through the lower face.
+        const Real left_w = jacobian_t(j, i) * fields.w(lower, j, i) +
+                            jacobian_t(j + 1, i) * fields.w(lower, j + 1, i);
+        const Real right_w = jacobian_t(j, i + 1) * fields.w(lower, j, i + 1) +
+                             jacobian_t(j + 1, i + 1) * fields.w(lower, j + 1, i + 1);
 
         const Real relative_stretching =
             left_w *
@@ -59,17 +61,14 @@ struct GeneralizedTopDeformationDeviceView {
             right_w *
                 (fields.omega3_over_rho(k_top, j, i) + fields.omega3_over_rho(k_top, j, i + 1));
 
-        // rho(k_top) cancels the density normalization of planetary
-        // vorticity at this single wind level.
-        const Real planetary_stretching =
-            left_w * (fields.f3_at_z(j, i - 1) + fields.f3_at_z(j, i)) +
-            right_w * (fields.f3_at_z(j, i) + fields.f3_at_z(j, i + 1));
-
+        // Average J omega at its native faces, as in the vorticity divergence.
+        // This is the symmetric twisting form after cancelling the shear products.
         const Real omega1_sum =
-            fields.omega1_over_rho(lower, j, i) + fields.omega1_over_rho(lower, j, i + 1);
-
+            jacobian_v(j, i) * fields.omega1_over_rho(lower, j, i) +
+            jacobian_v(j, i + 1) * fields.omega1_over_rho(lower, j, i + 1);
         const Real omega2_sum =
-            fields.omega2_over_rho(lower, j, i) + fields.omega2_over_rho(lower, j + 1, i);
+            jacobian_u(j, i) * fields.omega2_over_rho(lower, j, i) +
+            jacobian_u(j + 1, i) * fields.omega2_over_rho(lower, j + 1, i);
 
         const Real difference_q1 = fields.w(lower, j + 1, i + 1) - fields.w(lower, j + 1, i) +
                                    fields.w(lower, j, i + 1) - fields.w(lower, j, i);
@@ -82,10 +81,10 @@ struct GeneralizedTopDeformationDeviceView {
             fields.rho_up(lower) * inverse_mid / fields.inverse_spacing_up(lower);
 
         TopDeformationTerms result;
-        result.stretching = -real(0.125) * fields.rho(k_top) * inverse_mid * relative_stretching;
-        result.twisting = real(0.125) * lower_factor *
+        const Real scale = real(0.125) * inv_jacobian_z(j, i);
+        result.stretching = -scale * fields.rho(k_top) * inverse_mid * relative_stretching;
+        result.twisting = scale * lower_factor *
                           (omega1_sum * difference_q1 / dq1 + omega2_sum * difference_q2 / dq2);
-        result.planetary = -real(0.125) * inverse_mid * planetary_stretching;
         return result;
     }
 };
@@ -99,7 +98,13 @@ make_generalized_top_deformation_device_view(const Core::Geometry::HorizontalGeo
         throw std::invalid_argument("GeneralizedTopDeformation requires finite positive spacing.");
     }
 
-    return {dq1, dq2};
+    using Core::Geometry::HorizontalLocation;
+    return {geometry.device_view(HorizontalLocation::T).sqrt_g,
+        geometry.device_view(HorizontalLocation::U).sqrt_g,
+        geometry.device_view(HorizontalLocation::V).sqrt_g,
+        geometry.device_view(HorizontalLocation::Z).inv_sqrt_g,
+        dq1,
+        dq2};
 }
 
 } // namespace VVM::Dynamics::Operators

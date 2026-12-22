@@ -98,6 +98,7 @@ private:
 
     bool enable_coriolis_ = false;
     bool enable_turbulence_ = false;
+    bool implicit_momentum_sponge_ = false;
 
     Kokkos::View<VVM::Real, Kokkos::DefaultExecutionSpace::memory_space> tempumn_{"tempumn"};
     Kokkos::View<VVM::Real, Kokkos::DefaultExecutionSpace::memory_space> tempvmn_{"tempvmn"};

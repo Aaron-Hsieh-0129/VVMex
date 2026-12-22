@@ -51,7 +51,6 @@ struct GeneralizedHorizontalVorticityTransportDeviceView {
     Core::Geometry::GeometryField2D jacobian_t;
     Core::Geometry::GeometryField2D jacobian_u;
     Core::Geometry::GeometryField2D jacobian_v;
-    Core::Geometry::GeometryField2D jacobian_z;
 
     Real dq1 = real(0.0);
     Real dq2 = real(0.0);
@@ -73,22 +72,16 @@ struct GeneralizedHorizontalVorticityTransportDeviceView {
     horizontal_mass_flux(const Fields& fields, int k, int j, int i, int direction) const noexcept {
         const int next_j = First ? j + 1 : j;
         const int next_i = First ? i : i + 1;
-        Real lower, upper, jacobian;
-
-        if (direction == 0) {
-            lower = fields.u1(k, j, i) + fields.u1(k, next_j, next_i);
-            upper = fields.u1(k + 1, j, i) + fields.u1(k + 1, next_j, next_i);
-            jacobian = First ? jacobian_z(j, i) : jacobian_t(j, i + 1);
-        }
-        else {
-            lower = fields.u2(k, j, i) + fields.u2(k, next_j, next_i);
-            upper = fields.u2(k + 1, j, i) + fields.u2(k + 1, next_j, next_i);
-            jacobian = First ? jacobian_t(j + 1, i) : jacobian_z(j, i);
-        }
-
-        // CVVM reconstructs the J-weighted flux itself, including its
-        // Takacs correction. Do not multiply this face flux by J again.
-        return real(0.25) * (fields.fn1(k) * upper + fields.fn2(k) * lower) * jacobian;
+        // Interpolate the native J rho u^a flux, including for the Takacs correction.
+        const Real j0 = direction == 0 ? jacobian_u(j, i) : jacobian_v(j, i);
+        const Real j1 = direction == 0 ? jacobian_u(next_j, next_i) : jacobian_v(next_j, next_i);
+        const Real lower = direction == 0
+            ? j0 * fields.u1(k, j, i) + j1 * fields.u1(k, next_j, next_i)
+            : j0 * fields.u2(k, j, i) + j1 * fields.u2(k, next_j, next_i);
+        const Real upper = direction == 0
+            ? j0 * fields.u1(k + 1, j, i) + j1 * fields.u1(k + 1, next_j, next_i)
+            : j0 * fields.u2(k + 1, j, i) + j1 * fields.u2(k + 1, next_j, next_i);
+        return real(0.25) * (fields.fn1(k) * upper + fields.fn2(k) * lower);
     }
 
     template <bool First, typename Fields>
@@ -113,8 +106,10 @@ struct GeneralizedHorizontalVorticityTransportDeviceView {
         const int next_j = First ? j + 1 : j;
         const int next_i = First ? i : i + 1;
 
-        return real(0.25) * (fields.rho_up(k) * (w(k, j, i) + w(k, next_j, next_i)) +
-                                fields.rho_up(k + 1) * (w(k + 1, j, i) + w(k + 1, next_j, next_i)));
+        const Real j0 = jacobian_t(j, i), j1 = jacobian_t(next_j, next_i);
+        return real(0.25) *
+               (fields.rho_up(k) * (j0 * w(k, j, i) + j1 * w(k, next_j, next_i)) +
+                   fields.rho_up(k + 1) * (j0 * w(k + 1, j, i) + j1 * w(k + 1, next_j, next_i)));
     }
 
     template <bool First, typename Fields, typename WView>
@@ -163,7 +158,7 @@ struct GeneralizedHorizontalVorticityTransportDeviceView {
                         horizontal_face<First>(fields, k, j - 1, i, 1)) /
                     (jacobian * dq2);
 
-        result.vertical = -fields.inverse_spacing(k) *
+        result.vertical = -fields.inverse_spacing(k) / jacobian *
                           (vertical_face<First>(fields, w, k, j, i, k_begin, k_end) -
                               vertical_face<First>(fields, w, k - 1, j, i, k_begin, k_end));
 
@@ -211,7 +206,6 @@ make_generalized_horizontal_vorticity_transport_device_view(
     result.jacobian_t = geometry.device_view(HorizontalLocation::T).sqrt_g;
     result.jacobian_u = geometry.device_view(HorizontalLocation::U).sqrt_g;
     result.jacobian_v = geometry.device_view(HorizontalLocation::V).sqrt_g;
-    result.jacobian_z = geometry.device_view(HorizontalLocation::Z).sqrt_g;
     result.dq1 = dq1;
     result.dq2 = dq2;
     result.face_flux.alpha = alpha;

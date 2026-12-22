@@ -14,7 +14,8 @@ class BoundaryConditionManager {
 public:
     explicit BoundaryConditionManager(const Grid& grid, bool enable_mapped_channel = false);
 
-    void apply_horizontal_vorticity_bcs(Field<3>& xi, Field<3>& eta) const;
+    void apply_horizontal_vorticity_bcs(Field<3>& xi, Field<3>& eta, const Field<3>& w) const;
+    void apply_zeta_bcs(Field<3>& zeta, const Field<3>& u) const;
 
     template <size_t Dim>
     void apply_dirichlet_zero(Field<Dim>& field) const;

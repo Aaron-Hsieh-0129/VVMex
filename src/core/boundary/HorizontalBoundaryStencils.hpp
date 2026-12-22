@@ -173,9 +173,7 @@ public:
     // wall is row halo-1; the north wall is the final physical row. Exterior
     // values are odd reflections about the wall.
     //
-    // This is used for psi under a zero-wall-gauge channel policy and for
-    // quantities that vanish at a free-slip wall, such as normal wind and
-    // vertical vorticity.
+    // Used for zero-wall psi and the normal wind.
     template <size_t Dim, typename Layout>
     void
     fill_positive_face_q2_homogeneous_dirichlet_halos(Field<Dim, Layout>& field) const {
@@ -274,9 +272,7 @@ public:
         }
     }
 
-    // Free-slip chart wall: covariant tangential velocity is even; the
-    // contravariant normal mass flux is odd and zero on the wall face.
-    // Scalar transport instead reflects physical tangential flux evenly.
+    // At an RLL wall v=0 and zero shear requires d_phi(u / (a cos phi))=0.
     template <typename Q1Layout, typename Q2Layout>
     void
     fill_contravariant_wind_halos(
@@ -291,6 +287,11 @@ public:
         if (q2.extent(0) != q1.extent(0) || q2.extent(1) != q1.extent(1) ||
             q2.extent(2) != q1.extent(2)) {
             throw std::invalid_argument("Horizontal vector fields must have matching extents.");
+        }
+        if (grid_.geometry().kind() == Geometry::GeometryKind::RegularLatLon) {
+            fill_centered_q2_neumann_halos(first);
+            fill_positive_face_q2_homogeneous_dirichlet_halos(second);
+            return;
         }
         const auto gu = grid_.geometry().device_view(Geometry::HorizontalLocation::U);
         const auto gv = grid_.geometry().device_view(Geometry::HorizontalLocation::V);
@@ -345,11 +346,13 @@ public:
         fill_contravariant_wind_halos(q1, q2, true);
     }
 
-    // VVM stores xi=omega^1@V and eta=-omega^2@U. At a free-slip
-    // wall the tangential covector component vanishes; the normal component
-    // is reflected evenly. Treat the pair together on a skew chart.
+    void fill_free_slip_zeta_halos(Field<3>& zeta, const Field<3>& u) const;
+
+    void fill_rll_eta_halos(Field<3>& eta, const Field<3>& w, Field<3>* physical = nullptr) const;
+
+    // VVM stores xi=omega^1@V and eta=-omega^2@U.
     void
-    fill_contravariant_vorticity_halos(Field<3>& xi, Field<3>& eta) const {
+    fill_contravariant_vorticity_halos(Field<3>& xi, Field<3>& eta, const Field<3>& w) const {
         const int h = grid_.get_halo_cells();
         if (h == 0 || grid_.get_global_points_y() == 1) {
             return;
@@ -360,6 +363,10 @@ public:
         const auto gu = grid_.geometry().device_view(Geometry::HorizontalLocation::U);
         const auto g11 = gv.g_cov.a11, g12 = gu.g_cov.a12;
         const auto normal_g11 = gu.g_cov.a11, normal_inv_j = gu.inv_sqrt_g;
+        const bool rll = grid_.geometry().kind() == Geometry::GeometryKind::RegularLatLon;
+        if (rll) {
+            fill_rll_eta_halos(eta, w);
+        }
         for (int side = 0; side < 2; ++side) {
             if (side == 0 && grid_.get_local_physical_start_y() != 0) {
                 continue;
@@ -370,18 +377,20 @@ public:
             const int wall = side == 0 ? h - 1 : ny - h - 1;
             const int direction = side == 0 ? -1 : 1;
             const int count = side == 0 ? h : h + 1;
-            Kokkos::parallel_for("ReflectNormalVorticityComponent",
-                Kokkos::Experimental::require(
-                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, h, nx}),
-                    Kokkos::Experimental::WorkItemProperty::HintLightWeight),
-                KOKKOS_LAMBDA(int k, int distance, int i) {
-                    const int exterior = side == 0 ? h - 1 - distance : ny - h + distance;
-                    const int interior = side == 0 ? h + distance : ny - h - 1 - distance;
-                    e(k, exterior, i) =
-                        e(k, interior, i) *
-                        Kokkos::sqrt(normal_g11(exterior, i) / normal_g11(interior, i)) *
-                        normal_inv_j(exterior, i) / normal_inv_j(interior, i);
-                });
+            if (!rll) {
+                Kokkos::parallel_for("ReflectNormalVorticityComponent",
+                    Kokkos::Experimental::require(
+                        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, h, nx}),
+                        Kokkos::Experimental::WorkItemProperty::HintLightWeight),
+                    KOKKOS_LAMBDA(int k, int distance, int i) {
+                        const int exterior = side == 0 ? h - 1 - distance : ny - h + distance;
+                        const int interior = side == 0 ? h + distance : ny - h - 1 - distance;
+                        e(k, exterior, i) =
+                            e(k, interior, i) *
+                            Kokkos::sqrt(normal_g11(exterior, i) / normal_g11(interior, i)) *
+                            normal_inv_j(exterior, i) / normal_inv_j(interior, i);
+                    });
+            }
             Kokkos::parallel_for("ReflectHorizontalVorticityPair",
                 Kokkos::Experimental::require(
                     Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, count, nx}),
@@ -476,6 +485,7 @@ public:
             // On a diagonal chart, reflect physical normal wind directly.
             // A physical/canonical round trip would lose exact odd symmetry.
             const auto h1 = gu.contravariant_to_physical.a11;
+            const bool rll = grid_.geometry().kind() == Geometry::GeometryKind::RegularLatLon;
             const int nz = ud.extent(0), ny = ud.extent(1), nx = ud.extent(2);
             for (int side = 0; side < 2; ++side) {
                 if ((side == 0 && grid_.get_local_physical_start_y() != 0) ||
@@ -490,8 +500,9 @@ public:
                     KOKKOS_LAMBDA(int k, int distance, int i) {
                         const int exterior = side == 0 ? h - 1 - distance : ny - h + distance;
                         const int interior = side == 0 ? h + distance : ny - h - 1 - distance;
-                        ud(k, exterior, i) =
-                            ud(k, interior, i) * h1(interior, i) / h1(exterior, i);
+                        ud(k, exterior, i) = rll
+                            ? ud(k, interior, i) * h1(exterior, i) / h1(interior, i)
+                            : ud(k, interior, i) * h1(interior, i) / h1(exterior, i);
                     });
             }
             fill_positive_face_q2_homogeneous_dirichlet_halos(v);

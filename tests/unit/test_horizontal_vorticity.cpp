@@ -412,12 +412,14 @@ test_deformation(
                                 real(0.5) * rho_up(k) *
                                 (real(1.0) / rho(k) + real(1.0) / rho(k + 1));
                             const Real east_scale = radius * std::cos(phi_v);
+                            const Real cos_half = std::cos(real(0.5) * dq2);
                             const Real f_v = real(1e-4) + real(2e-5) * phi_v;
                             const Real f_u = real(1e-4) + real(2e-5) * phi_u;
 
                             // Wave cases have constant canonical horizontal
                             // wind and zero vertical wind, so deformation is zero.
-                            const std::array<Real, 6> expected = {east_scale * weight * x * a,
+                            const std::array<Real, 6> expected = {
+                                east_scale * weight * x * a * cos_half,
                                 east_scale * (weight * y * b + rho_up(k) * z * c),
                                 east_scale * density_factor * f_v * c,
                                 -radius * weight * y * e,
@@ -432,11 +434,15 @@ test_deformation(
                                         std::max(real(1e-8), std::abs(expected[n])));
                             }
 
+                            if (mode == 1) {
+                                const Real residual = actual(0, k, j, i) + actual(9, k, j, i);
+                                error = std::max(error, std::abs(residual / (weight * x * a)));
+                            }
                             std::array<Real, 6> expected_transport{};
                             if (wave_case) {
                                 const Real velocity = weight * wave_velocity;
                                 expected_transport[0] =
-                                    -east_scale * x *
+                                    -east_scale * x * cos_half *
                                     (wave_face(lambda_v, dq1, velocity) -
                                         wave_face(lambda_v - dq1, dq1, velocity)) /
                                     dq1;
@@ -458,9 +464,9 @@ test_deformation(
                                                g * weighted_height);
                                 };
 
-                                const Real xi_q2 = (meridional_flux(lambda_v, phi_u + dq2) -
-                                                       meridional_flux(lambda_v, phi_u)) /
-                                                   (std::cos(phi_v) * dq2);
+                                const Real xi_q2 = (meridional_flux(lambda_v, phi_v + dq2) -
+                                                       meridional_flux(lambda_v, phi_v - dq2)) /
+                                                   (2 * std::cos(phi_v) * dq2);
                                 const Real eta_q2 = (meridional_flux(lambda_u, phi_v) -
                                                         meridional_flux(lambda_u, phi_v - dq2)) /
                                                     (std::cos(phi_u) * dq2);
@@ -475,10 +481,14 @@ test_deformation(
                                     (vertical_profile_flux(k) - vertical_profile_flux(k - 1)) *
                                     inverse_spacing(k);
 
-                                expected_transport = {-east_scale * x * weight * a,
+                                const auto vertical_at_t = [&](Real phi) {
+                                    return std::cos(phi) * (offset + p * lambda_v + q * phi);
+                                };
+                                expected_transport = {-east_scale * x * weight * a * cos_half,
                                     -east_scale * x * xi_q2,
                                     -east_scale * x * vertical_difference *
-                                        (offset + p * lambda_v + q * phi_v),
+                                        (vertical_at_t(phi_u) + vertical_at_t(phi_u + dq2)) /
+                                        (2 * std::cos(phi_v)),
                                     radius * y * weight * a,
                                     radius * y * eta_q2,
                                     radius * y * vertical_difference *
@@ -496,15 +506,20 @@ test_deformation(
 
                         if (top_active) {
                             const Real distance = height[k_top] - height[k_top - 1];
-                            const Real w_at_z = distance * (offset + p * lambda_u + q * phi_v);
-                            const Real f_at_z = real(1e-4) + real(2e-5) * phi_v;
+                            const auto weighted_w = [&](Real phi) {
+                                return std::cos(phi) * (offset + p * lambda_u + q * phi);
+                            };
+                            const Real w_at_z =
+                                distance * (weighted_w(phi_u) + weighted_w(phi_u + dq2)) /
+                                (2 * std::cos(phi_v));
                             const Real lower_factor =
                                 rho_up(k_top - 1) * inverse_mid(k_top) / inverse_spacing(k_top - 1);
 
                             const std::array<Real, 3> expected = {-rho(k_top) * inverse_mid(k_top) *
                                                                       z * w_at_z,
-                                real(0.5) * lower_factor * distance * (x * p + y * q),
-                                -inverse_mid(k_top) * f_at_z * w_at_z};
+                                real(0.5) * lower_factor * distance *
+                                    (x * p + std::cos(real(0.5) * dq2) * y * q),
+                                real(0)};
 
                             for (int n = 0; n < 3; ++n) {
                                 top_error = std::max(top_error,
