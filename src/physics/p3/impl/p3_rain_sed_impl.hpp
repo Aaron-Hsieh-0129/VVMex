@@ -69,8 +69,6 @@ void Functions<S,D>
     vs_ptr     = {&V_qr, &V_nr},
     qnr_ptr    = {&qr, &nr};
 
-  const auto sflux_qx = scalarize(flux_qx);
-
   // find top, determine qxpresent
   const auto sqr = scalarize(qr);
   constexpr Scalar qsmall = C::QSMALL;
@@ -149,6 +147,7 @@ void Functions<S,D>
       }, Kokkos::Max<Scalar>(Co_max));
       team.team_barrier();
 
+      const Scalar dt_before = dt_left;
       generalized_sedimentation<2>(rho, inv_rho, inv_dz, team, nk, k_qxtop, k_qxbot, kbot, kdir, Co_max, dt_left, prt_accum, fluxes_ptr, vs_ptr, qnr_ptr);
 
       //Update _incld values with end-of-step cell-ave values
@@ -159,20 +158,14 @@ void Functions<S,D>
 	  nr_incld(pk)=nr(pk)/cld_frac_r(pk);
 	});
 
-      // AaronDonahue, precip_liq_flux output
-      kmin_scalar = ( kdir == 1 ? k_qxbot+1 : k_qxtop+1);
-      kmax_scalar = ( kdir == 1 ? k_qxtop+1 : k_qxbot+1);
-      ekat::impl::set_min_max(kmin_scalar, kmax_scalar, kmin, kmax, Spack::n);
+      // Aaron - weight rain flux by substep duration and store layer k's lower-face flux at k for VVM
+      const Scalar substep_weight = (dt_before - dt_left) * inv_dt;
       Kokkos::parallel_for(
        Kokkos::TeamVectorRange(team, kmax-kmin+1), [&] (int pk_) {
         const int pk = kmin + pk_;
         const auto range_pack = ekat::range<IntSmallPack>(pk*Spack::n);
         const auto range_mask = range_pack >= kmin_scalar && range_pack <= kmax_scalar;
-        auto index_pack = range_pack-1;
-        const auto lt_zero = index_pack < 0;
-        index_pack.set(lt_zero, 0);
-        const auto flux_qx_pk = index(sflux_qx, index_pack);
-        precip_liq_flux(pk).set(range_mask, precip_liq_flux(pk) + flux_qx_pk);
+        precip_liq_flux(pk).set(range_mask, precip_liq_flux(pk) + flux_qx(pk) * substep_weight);
       });
     }
     Kokkos::single(

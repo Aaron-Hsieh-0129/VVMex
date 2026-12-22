@@ -99,6 +99,8 @@ VVM_P3_Interface::VVM_P3_Interface(const VVM::Utils::ConfigurationManager &confi
     m_buffer_cols = std::min(m_num_cols, requested_cols);
     m_active_cols = m_buffer_cols;
 
+    // Checkpoints hold the completed output interval's mean, not the next integral.
+    m_need_reset_precip = config_.get_value<bool>("restart.enable", false);
     m_infrastructure.it = 0;
     m_infrastructure.its = 0;
     m_infrastructure.ite = m_buffer_cols - 1;
