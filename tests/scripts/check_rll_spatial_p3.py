@@ -147,7 +147,19 @@ def main():
         for name in "model_step u v w th xi eta zeta".split():
             np.testing.assert_allclose(inactive["Step0"][name][()], original["Step0"][name][()],
                                        rtol=1.e-10, atol=1.e-13, err_msg=name)
+    sponge.update(enable=True, vertical_velocity_profile="none", profile="exponential",
+                  sponge_layer_base=6000., damp_vort=False, theta_mean_timescale_s=10.)
+    adaptive = run("theta_adaptive", ["nc", "ni"], 1)
     del config["simulation"]["variable_dt"]
+    config["simulation"]["dt_s"] = 0.5
+    fixed = run("theta_fixed", ["nc", "ni"], 1)
+    with h5py.File(adaptive[1]) as a, h5py.File(fixed[1]) as b:
+        assert a["Step0/model_step"][()] == 2
+        for name in ("th", "sponge_theta_mean"):
+            np.testing.assert_allclose(a["Step0"][name][:], b["Step0"][name][:],
+                                       rtol=1.e-10, atol=1.e-13, err_msg=name)
+    config["simulation"]["dt_s"] = 1.
+    sponge.clear()
 
     sponge.update(enable=True, vertical_velocity_profile="implicit_w", profile="exponential",
                   sponge_layer_base=6000., damp_vort=False, damp_horizontal_vort=False,

@@ -546,7 +546,7 @@ Model::run_step(VVM::Real dt) {
         VVM::Utils::Timer timer("sponge_layer");
         for (const auto& target : sponge_thermo_targets_) {
             target.fe_3d->set_to_zero();
-            sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d);
+            sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d, dt);
 
             VVM::Dynamics::TimeIntegrator::apply_forward_update(*target.field,
                 target.name,
@@ -659,7 +659,7 @@ Model::run_step(VVM::Real dt) {
         for (const auto& target : sponge_dynamics_targets_) {
             if (target.fe_2d != nullptr) {
                 target.fe_2d->set_to_zero();
-                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_2d);
+                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_2d, dt);
                 VVM::Dynamics::TimeIntegrator::apply_forward_update(*target.field,
                     target.name,
                     grid_,
@@ -668,7 +668,7 @@ Model::run_step(VVM::Real dt) {
             }
             else {
                 target.fe_3d->set_to_zero();
-                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d);
+                sponge_layer_->calculate_tendencies(state_, target.name, *target.fe_3d, dt);
                 VVM::Dynamics::TimeIntegrator::apply_forward_update(*target.field,
                     target.name,
                     grid_,

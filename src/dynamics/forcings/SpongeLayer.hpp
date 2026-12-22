@@ -29,7 +29,7 @@ public:
 
     template <size_t Dim>
     void calculate_tendencies(
-        Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency);
+        Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency, Real dt);
 
     void initialize(Core::State& state);
 
@@ -71,7 +71,7 @@ private:
     bool preserve_zonal_mean_eta_ = false;
     Core::VerticalVelocityProfile velocity_profile_;
     std::unique_ptr<ImplicitMomentumSponge> momentum_;
-    VVM::Real theta_mean_update_ = real(0.);
+    VVM::Real theta_mean_timescale_ = real(0.);
     Kokkos::View<double*> eta_row_sums_;
 
     Core::FieldRef<1> CGR_thermo_ref_;
