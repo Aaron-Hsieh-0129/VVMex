@@ -490,29 +490,16 @@ Model::run_step(VVM::Real dt) {
 
     // Surface process (sea/land/ice)
     if (enable_surface_process_) {
-        // Gradual stepping aligns surface and radiation from t=0. The legacy
-        // phase forces a one-base-step gap that prevents slow growth back to dt_s.
-        // Keep the v1.0.0 phase for existing runs (see ProcessScheduling.hpp).
         const bool is_compute_step =
-            physics_tick &&
-            (gradual_steps_
-                    ? Utils::is_process_step(current_step, surface_process_steps_)
-                    : Utils::is_legacy_surface_compute_step(current_step, surface_process_steps_));
+            physics_tick && Utils::is_process_step(current_step, surface_process_steps_);
         const bool integrate_rain = gradual_steps_ && land_ && p3_;
-        if (integrate_rain) {
-            land_->accumulate_precipitation(dt, surface_process_s_);
-        }
-        if (land_ && (integrate_rain ? std::fmod(current_time + dt, surface_process_s_) == 0
-                                     : is_compute_step)) {
-            VVM::Utils::Timer timer("land");
-            land_->run(surface_process_s_);
-        }
         if (is_compute_step) {
-            // NOTE: Even the configuration specified tco_ocean model which is not from surface_, surface_ stil calculates surface friction for xi and eta.
-            {
-                VVM::Utils::Timer timer("surface");
-                surface_->compute_coefficients(state_);
+            if (land_ && (!integrate_rain || current_time == 0)) {
+                VVM::Utils::Timer timer("land");
+                land_->run(surface_process_s_, /*fluxes_only=*/integrate_rain);
             }
+            VVM::Utils::Timer timer("surface");
+            surface_->compute_coefficients(state_);
         }
 
         for (const auto& target : surface_thermo_targets_) {
@@ -526,6 +513,16 @@ Model::run_step(VVM::Real dt) {
             if (land_) {
                 VVM::Utils::Timer timer("land");
                 land_->calculate_tendencies(target.name, *target.fe_3d);
+            }
+        }
+
+        // Use the same heat, moisture and stress coefficients for the entire interval.
+        // The completed rain integral drives Noah for the next set of fluxes.
+        if (integrate_rain) {
+            VVM::Utils::Timer timer("land");
+            land_->accumulate_precipitation(dt, surface_process_s_);
+            if (std::fmod(current_time + dt, surface_process_s_) == 0) {
+                land_->run(surface_process_s_);
             }
         }
     }

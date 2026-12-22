@@ -41,12 +41,13 @@ public:
     ~LandProcess() = default;
 
     void init();
-    void run(VVM::Real dt);
+    void run(VVM::Real dt, bool fluxes_only = false);
     void accumulate_precipitation(Real dt, Real interval);
     void finalize();
+    void load_land_state();
     void prepare_static_data();
     void preprocessing_and_packing();
-    void postprocessing_and_unpacking();
+    void postprocessing_and_unpacking(bool fluxes_only);
     template<size_t Dim>
     void calculate_tendencies(const std::string& var_name, 
                               Core::Field<Dim>& out_tendency);

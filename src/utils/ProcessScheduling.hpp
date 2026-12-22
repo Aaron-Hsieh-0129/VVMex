@@ -22,25 +22,6 @@ namespace Utils {
 // The phase is on the absolute step counter, so a restart at step S resumes the
 // same schedule the run would have had without the restart.
 //
-// Two conventions are implemented here, and the two call sites disagree today:
-//
-//     radiation  -> is_process_step()                 0, N, 2N, ...  (correct)
-//     surface    -> is_legacy_surface_compute_step()  1, N+1, ...    (v1.0.0)
-//
-// That is a deliberate freeze, not an oversight. See the FIXME below.
-
-// FIXME(surface-scheduling): the surface process does NOT use is_process_step()
-// yet -- it still calls is_legacy_surface_compute_step() below, which reproduces
-// the off-by-one phase shipped in v1.0.0. That is deliberate and temporary: the
-// v1.0.0 numbers are the ones in the paper under review, and the stored
-// bit-for-bit references in tests/references/ were generated with it. Switching
-// the call site in Model.cpp to is_process_step() is the real fix; it changes
-// results for every case with frequency_s > dt_s (all seven surface cases, by
-// ~1e-6 relative in the surface fields), so it needs the references regenerated
-// in the same commit. Do it once the paper is out.
-
-// True when `step` is a compute step for a process with this interval.
-// This is the correct convention. Radiation already uses it.
 inline bool
 is_process_step(std::size_t step, int interval_in_steps) {
     // An interval that is not strictly positive must never reach the modulo:
@@ -55,32 +36,6 @@ is_process_step(std::size_t step, int interval_in_steps) {
         return true;
     }
     return step % static_cast<std::size_t>(interval_in_steps) == 0;
-}
-
-// FIXME: (surface-scheduling): frozen bug-compatible schedule -- do not "fix" this
-// function, replace its callers with is_process_step(). See the note above.
-//
-// The v1.0.0 surface schedule, written inline in Model.cpp as
-//
-//     (state_.get_step() - 1) % surface_process_steps_ == 0
-//
-// get_step() returns size_t, so at step 0 the subtraction wraps to SIZE_MAX and
-// the first compute step depends on the interval: SIZE_MAX % N is 0 for N of
-// 3, 5 and 15 (step 0 computes by accident) but 15 for N of 24 and 120 (step 0
-// is skipped, and the whole first step runs on the zero-initialised sfc_flux_*
-// fields). After step 0 the schedule is 1, N+1, 2N+1, ... instead of 0, N, 2N.
-//
-// Kept as a named function so the behaviour is reproduced on purpose rather
-// than re-derived from an expression that looks like a typo.
-inline bool
-is_legacy_surface_compute_step(std::size_t step, int interval_in_steps) {
-    // Same non-positive guard as is_process_step(): unreachable for a validated
-    // interval, and interval 1 computes every step under both conventions, so
-    // this does not change any v1.0.0 result.
-    if (interval_in_steps <= 1) {
-        return true;
-    }
-    return (step - 1) % static_cast<std::size_t>(interval_in_steps) == 0;
 }
 
 // Convert a calling frequency in seconds into a whole number of time steps.

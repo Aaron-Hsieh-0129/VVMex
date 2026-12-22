@@ -109,17 +109,12 @@ config = {
         },
     },
 
-    # Two timesteps are intentional.
-    #
-    # SurfaceProcess currently retains the legacy scheduler. With
-    # frequency_s = 120 s and dt = 60 s, surface coefficients are computed
-    # on model step 1 rather than step 0. Therefore the final output proves
-    # that compute_coefficients() was actually reached.
+    # The first step must use surface coefficients even with a two-step interval.
     "simulation": {
         "idealized_test": "barotropic_jet",
         "dt_s": 60.0,
-        "total_time_s": 120.0,
-        "output_interval_s": 120.0,
+        "total_time_s": 60.0,
+        "output_interval_s": 60.0,
     },
 
     "initial_conditions": {
@@ -389,7 +384,7 @@ with h5py.File(output_path, "r") as file:
 
     if not np.isclose(
         final_time,
-        120.0,
+        config["simulation"]["total_time_s"],
         rtol=0.0,
         atol=1.0e-12,
     ):

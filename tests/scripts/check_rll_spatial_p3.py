@@ -64,12 +64,17 @@ def main():
     config["output"].update(precision="float64", restart_capable=True, output_initial_step=True,
                             fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM RKH R_eta R_zeta".split())
 
-    def run(tag, supplied, steps, restart=None):
+    def run(tag, supplied, steps, restart=None, previous_dt=None):
         fields["3d"] = ["th", "qv", "u", "v", "w", "qc", "qi", *supplied]
         config["simulation"]["total_time_s"] = steps
         config["output"]["output_dir"] = str(work / tag)
+        start = 0
         if restart:
+            with h5py.File(restart) as checkpoint:
+                start = int(checkpoint["Step0/model_time_s"][()])
             config["restart"] = {"enable": True, "source_file": str(restart)}
+            if previous_dt is not None:
+                config["restart"]["previous_dt_s"] = previous_dt
         else:
             config.pop("restart", None)
         path = work / f"{tag}.json"
@@ -83,7 +88,7 @@ def main():
             result = subprocess.run(cmd, cwd=ROOT, stdout=stream, stderr=subprocess.STDOUT, timeout=90)
         assert result.returncode == 0, f"{tag} failed, see {log}"
         snapshots = sorted((work / tag).glob("*.h5"))
-        assert len(snapshots) == steps + 1, f"Missing {tag} snapshots, see {log}"
+        assert len(snapshots) == steps - start + 1, f"Missing {tag} snapshots, see {log}"
         return snapshots
 
     for supplied in ([], ["nc"], ["ni"]):
@@ -170,6 +175,45 @@ def main():
         assert np.isfinite(w).all()
         assert np.any(w != original["Step0/w"][:])
         np.testing.assert_array_equal(w[-1], 0.)
+    # A cold start needs fluxes immediately, but only a completed rainfall
+    # interval should advance the soil. Use four base steps per Noah call.
+    sponge.clear()
+    land = dict(sea_land_ice_mask=1, vegtype=10, soiltype=6, slopetype=1,
+                Tg=298., albedo=18., gvf=60., lai=3., shdmax=80., shdmin=30.)
+    for level in range(1, 5):
+        land.update({f"st{level}": 298., f"sm{level}": 0.3, f"sl{level}": 0.3})
+    with netcdf_file(work / "input.nc", "a") as source:
+        for name, value in land.items():
+            source.createVariable(name, "d", ("ny", "nx"))[:] = value
+    fields["2d"].extend(land)
+    config["physics"]["surface_process"] = dict(enable=True, frequency_s=4,
+                                                land_scheme="noahlsm", ocean_scheme="sflux_2d")
+    config["simulation"]["variable_dt"] = dict(enable=True, cfl_target=4.e-5, max_step_increase_pct=5)
+    config["output"]["fields_to_output"].extend(["cmx", "VEN2D", "hfx", "le", "st1"])
+    surface = run("noah", ["nc", "ni"], 8)
+    with h5py.File(surface[0]) as start, h5py.File(surface[1]) as first, \
+            h5py.File(surface[3]) as before, h5py.File(surface[4]) as end, \
+            h5py.File(surface[5]) as after:
+        assert first["Step0/model_step"][()] > 1
+        for name in ("hfx", "le", "VEN2D"):
+            flux = first["Step0"][name][:]
+            assert np.isfinite(flux).all() and np.any(flux != 0), name
+            np.testing.assert_array_equal(flux, before["Step0"][name][:])
+        np.testing.assert_array_equal(start["Step0/st1"][:], before["Step0/st1"][:])
+        assert np.any(end["Step0/st1"][:] != before["Step0/st1"][:])
+        np.testing.assert_array_equal(first["Step0/VEN2D"][:], first["Step0/cmx"][:])
+        np.testing.assert_array_equal(after["Step0/VEN2D"][:], end["Step0/cmx"][:])
+
+    resumed = run("noah_restart", ["nc", "ni"], 8, surface[4], previous_dt=0.5)
+    for second in (5, 8):
+        with h5py.File(surface[second]) as whole, h5py.File(resumed[second - 4]) as restart:
+            for name in ("hfx", "le", "VEN2D", "cmx", "st1"):
+                a, b = whole["Step0"][name][:], restart["Step0"][name][:]
+                if second == 5:
+                    np.testing.assert_array_equal(a, b, err_msg=name)
+                else:
+                    # The first post-restart atmospheric step uses first-order time integration.
+                    np.testing.assert_allclose(a, b, rtol=1.e-7, atol=1.e-6, err_msg=name)
     print(f"PASS RLL spatial P3 initialization, restart and sponge selection, ranks={args.ranks}")
 
 

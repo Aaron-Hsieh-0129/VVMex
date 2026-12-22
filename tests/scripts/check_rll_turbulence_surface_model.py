@@ -113,11 +113,7 @@ config = {
         },
     },
 
-    # Two timesteps are intentional.
-    #
-    # With dt = 60 s and surface frequency = 120 s, the current legacy
-    # surface scheduler performs the first coefficient calculation on step 1.
-    # Therefore the final output confirms that SurfaceProcess actually ran.
+    # The first step must use surface coefficients even with a two-step interval.
     "simulation": {
         "idealized_test": "barotropic_jet",
         "dt_s": 60.0,
@@ -222,8 +218,6 @@ config = {
         "surface_process": {
             "enable": True,
 
-            # Deliberately use a two-step interval. With the existing legacy
-            # scheduler this causes compute_coefficients() to execute on step 1.
             "frequency_s": 120.0,
 
             "ocean_scheme": "sflux_2d",
