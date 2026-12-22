@@ -10,6 +10,12 @@ namespace VVM {
 namespace Dynamics {
 using Core::VerticalVelocityProfile;
 namespace {
+KOKKOS_INLINE_FUNCTION Real
+rational_w_factor(Real f) {
+    const Real q = real(100.) * f * f;
+    return q / (real(1.) + q);
+}
+
 // VVM stores eta = -omega^2. Both components of curl(0, 0, w)
 // therefore use a positive forward difference on their native faces.
 struct VerticalCurl {
@@ -200,23 +206,32 @@ SpongeLayer::initialize(Core::State& state) {
             Kokkos::deep_copy(drag, real(0.));
         }
         const Real dt = config_.get_value<Real>("simulation.dt_s");
-        const Real rate = rational ? real(1.) / dt :
-            config_.get_value<Real>("dynamics.forcings.sponge_layer.vertical_velocity_rate_s_inv");
+        const auto rate_key = "dynamics.forcings.sponge_layer.vertical_velocity_rate_s_inv";
+        const bool fixed_rate = !rational || (implicit && config_.has_key(rate_key));
+        const Real rate = fixed_rate ? config_.get_value<Real>(rate_key) : real(1.) / dt;
         const Real inner_top = z_up_host(nz - h - 2);
-        if (!std::isfinite(rate) || rate <= real(0.) || inner_top <= sponge_layer_base) {
+        if (!std::isfinite(dt * rate) || rate <= real(0.) || inner_top <= sponge_layer_base) {
             throw std::runtime_error("Invalid vertical sponge strength or base height.");
         }
         if (grid_.get_mpi_rank() == 0) {
             std::cout << "Vertical velocity sponge: " << profile << ", rate = " << rate
-                      << " /s, theta mean timescale (s) = " << theta_mean_timescale_ << std::endl;
+                      << " /s" << (fixed_rate ? " (fixed)" : " (1/dt_s)")
+                      << ", theta mean timescale (s) = " << theta_mean_timescale_ << std::endl;
         }
         Kokkos::parallel_for("VerticalSpongeRate",
             Kokkos::RangePolicy<>(k_start_vort, nz - h - 1),
             KOKKOS_LAMBDA(int k) {
                 const Real f = (z_up(k) - sponge_layer_base) / (inner_top - sponge_layer_base);
-                const Real q = real(100.) * f * f;
                 const Real s = Kokkos::sin(real(1.5707963267948966) * f);
-                const Real gamma = rate * (rational ? q / (real(1.) + q) : s * s);
+                Real gamma = rate * (rational ? rational_w_factor(f) : s * s);
+                if (implicit && k == k_start_vort + 1 && k < nz - h - 2) {
+                    // Limit the initial rise at the second face without moving the base or peak.
+                    const Real depth = inner_top - sponge_layer_base;
+                    const Real lo = rational_w_factor((z_up(k - 1) - sponge_layer_base) / depth);
+                    const Real hi = rational_w_factor((z_up(k + 1) - sponge_layer_base) / depth);
+                    const Real t = (z_up(k) - z_up(k - 1)) / (z_up(k + 1) - z_up(k - 1));
+                    gamma = Kokkos::min(gamma, rate * (lo + t * (hi - lo)));
+                }
                 if (implicit) {
                     drag(k) = dt * gamma;
                 }

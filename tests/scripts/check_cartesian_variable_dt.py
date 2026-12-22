@@ -80,6 +80,20 @@ def main():
     assert np.max(np.abs(expected)) > 1.e-6
     np.testing.assert_allclose(full["eta"] - fixed["eta"], expected, atol=1.e-9, rtol=1.e-5)
 
+    sponge.update(vertical_velocity_rate_s_inv=0.1, sponge_layer_base=3510.)
+    q = 100 * (np.maximum(z - 3510., 0.) / (z[-2] - 3510.))**2
+    active, _ = run("fixed_rate", dict(enable=True, cfl_target=0.8), True)
+    w = active["w"]
+    curve = q / (1. + q)
+    k = np.searchsorted(z, 3510.) + 1
+    assert curve[k] > (curve[k - 1] + curve[k + 1]) / 2.
+    curve[k] = (curve[k - 1] + curve[k + 1]) / 2.
+    expected = -2. * 0.1 * curve[:, None, None] * (np.roll(w, -1, axis=2) - w) / 100.
+    assert np.max(np.abs(expected[k])) > 1.e-9
+    np.testing.assert_allclose(active["eta"] - fixed["eta"], expected, atol=1.e-10, rtol=1.e-5)
+    del sponge["vertical_velocity_rate_s_inv"]
+    sponge["sponge_layer_base"] = 3800.
+
     half, log = run("half", dict(enable=True), True)
     assert "CFL target=0.5" in log and "dt=1 Courant=0.35" in log
     assert half["model_step"] == 2

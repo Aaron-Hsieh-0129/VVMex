@@ -182,7 +182,19 @@ def main():
         w = active["Step0/w"][:]
         assert np.isfinite(w).all() and np.any(w != undamped["Step0/w"][:])
         np.testing.assert_array_equal(w[-1], 0.)
+    # Two half-second steps must feel the same physical drag for either dt ceiling.
+    sponge["vertical_velocity_rate_s_inv"] = 0.1
+    smooth = run("smooth_subcycled", ["nc", "ni"], 1)
     del config["simulation"]["variable_dt"]
+    config["simulation"]["dt_s"] = 0.5
+    fixed = run("smooth_fixed", ["nc", "ni"], 1)
+    with h5py.File(smooth[1]) as a, h5py.File(fixed[1]) as b, h5py.File(variable[1]) as off:
+        assert a["Step0/model_step"][()] == b["Step0/model_step"][()] == 2
+        assert np.any(a["Step0/w"][:] != off["Step0/w"][:])
+        for name in ("w", "xi", "eta", "u", "v"):
+            np.testing.assert_allclose(a["Step0"][name][:], b["Step0"][name][:],
+                                       rtol=1.e-10, atol=1.e-13, err_msg=name)
+    config["simulation"]["dt_s"] = 1.
     # A cold start needs fluxes immediately, but only a completed rainfall
     # interval should advance the soil. Use four base steps per Noah call.
     sponge.clear()

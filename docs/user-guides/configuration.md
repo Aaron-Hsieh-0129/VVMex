@@ -243,9 +243,10 @@ distances. Both use the local vertical spacing.
 
 Use whole seconds for `dt_s` and multiples of it for the output interval and end time.
 Set `vertical_velocity_profile` to `none` or `implicit_w`. With `implicit_w`,
-`dt_s` sets the reference damping rate. Both wind recovery and the vorticity
-update use the actual substep duration. If even `dt_s / 16` exceeds the CFL
-target, the run stops. The startup log shows the selected mode and step size.
+set `vertical_velocity_rate_s_inv` to keep the damping rate fixed when changing
+`dt_s`. Both wind recovery and the vorticity update use the actual substep
+duration. If even `dt_s / 16` exceeds the CFL target, the run stops.
+The startup log shows the selected mode and step size.
 The `variable_dt` block takes precedence over the legacy `simulation.cfl_target`
 key. Without either setting, the step stays fixed.
 
@@ -1015,6 +1016,7 @@ continuing a run that used that profile. Both time settings are in
 | `enable` | bool | `false` | Enable the upper sponge. |
 | `profile` | string | `"linear"` | Select `"linear"` or `"exponential"`. |
 | `vertical_velocity_profile` | string | `"none"` | Select `explicit_w`, `implicit_w`, `sin_squared`, or `implicit_momentum` for additional damping. |
+| `vertical_velocity_rate_s_inv` | real | omitted | Positive rate scale in s⁻¹. Required for `sin_squared`. For `implicit_w`, omitting it retains the legacy scale `1 / dt_s`. |
 | `theta_mean_timescale_s` | real | omitted | With `damp_thermo` enabled, relax only potential temperature toward a local running mean. Supply a positive averaging time in seconds. The restart stores the mean. |
 | `damp_thermo` | bool | `true` | Relax `th` and `qv` toward their background profiles and damp active P3 scalars toward zero at `z_mid`. |
 | `damp_vort` | bool | `true` | Enable drag on top-boundary `zeta` and predicted top angular momentum. Also sets the default for `damp_horizontal_vort`. RLL uses the background-relative top vorticity when available. |
@@ -1031,7 +1033,17 @@ the vertical wind solve on Cartesian grids (tridiagonal or Jacobi) and in
 spatial RLL runs. It requires wind recovery and a base above the terrain.
 For `implicit_w`, let `f` increase linearly from zero at the sponge base to
 one at the highest interior vertical wind level. The rate is
-`gamma = 100 f² / ((1 + 100 f²) dt_s)`. The solver multiplies the horizontal
+`gamma = vertical_velocity_rate_s_inv * 100 f² / (1 + 100 f²)`. Set the scale
+to `0.1` s⁻¹ to keep the same strength as the 10 s default when increasing
+the step ceiling to 20 s. The rate at the highest interior W face is then
+`0.1 × 100 / 101` s⁻¹, corresponding to a relaxation time of 10.1 s.
+
+To limit abrupt increases at the sponge base, the second interior W face
+at or above the base uses the smaller of its calculated rate and the rate
+interpolated in height between the first and third faces. This adjustment
+requires at least three interior W faces in the sponge and leaves the
+exponential thermal profile unchanged.
+The solver multiplies the horizontal
 part of the vertical wind equation by `1 + dt * gamma` and applies the curl
 of the same drag once before recovering horizontal winds. Set `damp_thermo`
 to `false` for vertical wind damping alone.
