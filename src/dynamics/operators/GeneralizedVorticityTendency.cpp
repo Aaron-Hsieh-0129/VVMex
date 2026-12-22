@@ -197,6 +197,7 @@ struct HorizontalDeformationFunctor {
     GeneralizedHorizontalDeformationDeviceView deformation;
     CanonicalHorizontalDeformationFields fields;
     Volume output;
+    TwistingFaces faces;
 
     bool first_component = true;
     bool evaluate = true;
@@ -208,8 +209,8 @@ struct HorizontalDeformationFunctor {
             return;
         }
 
-        const auto t = first_component ? deformation.calculate_omega1_at_v(fields, k, j, i)
-                                       : deformation.calculate_omega2_at_u(fields, k, j, i);
+        const auto t = first_component ? deformation.calculate_omega1_at_v(fields, k, j, i, faces)
+                                       : deformation.calculate_omega2_at_u(fields, k, j, i, faces);
 
         const Real value = SelectedTerm == Term::Stretching ? t.stretching
                            : SelectedTerm == Term::Twisting ? t.twisting
@@ -378,11 +379,20 @@ GeneralizedVorticityTendency::add_from_canonical_state(const Core::State& state,
         else {
             const auto launch = [&](auto selection) {
                 constexpr Term selected = decltype(selection)::value;
+                TwistingFaces faces;
+                if constexpr (selected == Term::Twisting) {
+                    if (params.max_topo_idx > h) {
+                        faces.open = state.get_field<3>(component == 0 ? "ITYPEU" : "ITYPEV")
+                                         .get_device_data();
+                        faces.max_topo_idx = params.max_topo_idx;
+                    }
+                }
                 Kokkos::parallel_for("GeneralizedHorizontalDeformation",
                     policy,
                     HorizontalDeformationFunctor<selected>{horizontal_deformation_,
                         bind_horizontal_deformation_fields(state, params),
                         output.get_mutable_device_data(),
+                        faces,
                         component == 0});
             };
             switch (term) {
