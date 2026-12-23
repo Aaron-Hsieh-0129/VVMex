@@ -644,8 +644,6 @@ DynamicalCore::compute_uvtopmn() {
     int NK2 = nz - h - 1;
     int NK1 = nz - h - 2;
 
-    const auto& RKM = RKM_ref_.get(state_, "RKM").get_device_data();
-    const auto& RKH = RKH_ref_.get(state_, "RKH").get_device_data();
     const auto& R_xi = R_xi_ref_.get(state_, "R_xi").get_device_data();
     const auto& R_eta = R_eta_ref_.get(state_, "R_eta").get_device_data();
     const auto& f = f_ref_.get(state_, "f").get_device_data();
@@ -654,14 +652,15 @@ DynamicalCore::compute_uvtopmn() {
     auto mean_u_turb = mean_u_turb_;
     auto mean_v_turb = mean_v_turb_;
     if (enable_turbulence_) {
+        const auto& RKZ = RKZ_ref_.get(state_, "RKZ").get_device_data();
         Kokkos::parallel_for("calculate_utopmn_diffusion",
             Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
             KOKKOS_LAMBDA(const int j, const int i) {
                 tempu(j, i) =
-                    (RKM(NK1, j, i) + RKM(NK1, j, i + 1) + RKM(NK2, j, i) + RKM(NK2, j, i + 1)) *
+                    (RKZ(NK1, j, i) + RKZ(NK1, j, i + 1) + RKZ(NK2, j, i) + RKZ(NK2, j, i + 1)) *
                     R_eta(NK1, j, i) * rhobar_up(NK1);
                 tempv(j, i) =
-                    (RKM(NK1, j, i) + RKM(NK1, j + 1, i) + RKM(NK2, j, i) + RKM(NK2, j + 1, i)) *
+                    (RKZ(NK1, j, i) + RKZ(NK1, j + 1, i) + RKZ(NK2, j, i) + RKZ(NK2, j + 1, i)) *
                     R_xi(NK1, j, i) * rhobar_up(NK1);
             });
         state_.calculate_horizontal_mean(tempu_field, mean_u_turb_);

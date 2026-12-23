@@ -260,7 +260,7 @@ rain and ice flux. The next interval uses the updated fluxes.
 
 With turbulence enabled, the controller also limits the estimated explicit
 diffusion number to 0.9 using the mesh and density bound and the largest
-Km or Kh. It uses the initial winds for the first estimate and the last
+of `RKM`, `RKH`, `RKZ` and `RKQ`. It uses the initial winds for the first estimate and the last
 computed coefficients thereafter. Keep `physics.turbulence.coefficient_cap`
 enabled for protection against increases within the current step.
 
@@ -1449,13 +1449,20 @@ and CLEO checkout give the same binaries byte for byte. When `seed` is missing o
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `enable_turbulence` | bool | `false` | Enables the subgrid turbulence scheme, which produces `RKM`/`RKH`. |
-| `minimum_diffusivity_m2_s` | real | `1.0` | Nonnegative floor for both RKM and RKH in m²/s, applied in active cells before upper limits. |
+| `enable_turbulence` | bool | `false` | Enables subgrid diffusion of momentum and scalars, including P3 fields. |
+| `minimum_diffusivity_m2_s` | real | `1.0` | Shared nonnegative floor in m²/s for directions without an override. |
+| `minimum_horizontal_diffusivity_m2_s` | real | shared floor | Horizontal floor for momentum (`RKM`) and scalars (`RKH`). |
+| `minimum_vertical_diffusivity_m2_s` | real | shared floor | Vertical floor for momentum (`RKZ`) and scalars (`RKQ`). |
 | `coefficient_cap.enable` | bool | `false` | Limit explicit momentum and heat diffusivities on Cartesian and generalized grids. |
 | `coefficient_cap.safety_factor` | real | `0.8` | When enabled, must be finite and strictly between 0 and 1. |
 
-The optional coefficient cap requires turbulence. Turning it off leaves the
-closure's cell-volume limit in place. The optional cap in m²/s is
+All four floors default to 1 m²/s. Existing configurations that specify only
+`minimum_diffusivity_m2_s` keep that value in both directions. A directional
+override changes only the named direction.
+
+Both directions start from the same closure values. Each applies its own floor
+before the common upper limits. The cell-volume limit is
+`0.8 * (cell_area * nominal_dz)^(2/3) / dt`. The optional additional cap in m²/s is
 `safety_factor / (dt * (H + V))`, where `dt` is the current step and `H` and `V` are the horizontal
 and vertical unit-diffusivity rate bounds. The horizontal bound includes the
 absolute contribution of the mixed derivatives at each face. It reduces to the
@@ -1467,6 +1474,8 @@ The model reports `Km_Kh_cap_m2_s` at startup.
   "physics": {
     "turbulence": {
       "enable_turbulence": true,
+      "minimum_horizontal_diffusivity_m2_s": 1.0,
+      "minimum_vertical_diffusivity_m2_s": 1.0,
       "coefficient_cap": { "enable": true, "safety_factor": 0.8 }
     }
   }

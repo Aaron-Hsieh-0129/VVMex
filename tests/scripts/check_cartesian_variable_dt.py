@@ -60,7 +60,7 @@ def main():
         snapshots = sorted((work / tag).glob("*.h5"))
         assert len(snapshots) == (2 if "restart" in config else 3), log
         with h5py.File(snapshots[1]) as f:
-            data = {name: f["Step0"][name][()] for name in fields + ["model_step"]}
+            data = {name: f["Step0"][name][()] for name in config["output"]["fields_to_output"] + ["model_step"]}
         with h5py.File(snapshots[-1]) as f:
             assert f["Step0/model_time_s"][()] == config["simulation"]["total_time_s"]
             for name in fields:
@@ -100,11 +100,22 @@ def main():
     config["simulation"].update(total_time_s=8, output_interval_s=4)
     config["dynamics"]["forcings"]["random_perturbation"].update(enable=True, time_s=2.)
     config["dynamics"]["solver"]["w_solver_method"] = "jacobi"
+    # Make the vertical floor larger to catch a CFL scan that only reads RKM/RKH.
     config["physics"]["turbulence"] = dict(enable_turbulence=True,
+                                          minimum_horizontal_diffusivity_m2_s=1.,
+                                          minimum_vertical_diffusivity_m2_s=10.,
                                           coefficient_cap=dict(enable=True))
     options = dict(enable=True, max_step_increase_pct=5)
+    config["output"]["fields_to_output"] = fields + ["RKM", "RKH", "RKZ", "RKQ"]
     gradual, log = run("gradual", options, True)
-    assert "diffusion unit rate=0.000258" in log and "diffusion_estimate=" in log
+    config["output"]["fields_to_output"] = fields
+    for name in ("RKM", "RKH"):
+        assert gradual[name].min() == 1., name
+    for name in ("RKZ", "RKQ"):
+        assert gradual[name].min() == 10., name
+    assert "diffusion unit rate=0.000258" in log
+    estimate = float(re.search(r"diffusion_estimate=(\S+)", log).group(1))
+    np.testing.assert_allclose(estimate, 10 * 0.000258, rtol=1.e-5)
     changes = [(float(t), float(dt)) for t, dt in re.findall(r"\[CFL\] t=(\S+) dt=(\S+)", log)]
     assert gradual["model_step"] > 2 and len(changes) > 1, changes
     assert all(dt <= prev * 1.05 + 1.e-10 for (_, prev), (_, dt) in zip(changes, changes[1:]))

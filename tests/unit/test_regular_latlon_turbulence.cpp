@@ -262,8 +262,35 @@ set_constant_diffusivity(State& state) {
 
     fill_3d(state, "RKM", K0);
     fill_3d(state, "RKH", K0);
+    fill_3d(state, "RKZ", real(2));
+    fill_3d(state, "RKQ", real(3));
 
     Kokkos::fence();
+}
+
+void
+test_vertical_diffusivity(TurbulenceProcess& turbulence, State& state, const Grid& grid) {
+    set_constant_diffusivity(state);
+    const int mid = HALO + 3, top = grid.get_local_total_points_z() - HALO - 1;
+    const Real tol = real(32) * std::numeric_limits<Real>::epsilon();
+    const auto pulse = [&](const char* name, int k) {
+        auto field = state.get_field<3>(name).get_mutable_device_data();
+        Kokkos::deep_copy(field, real(0));
+        Kokkos::deep_copy(Kokkos::subview(field, k, Kokkos::ALL(), Kokkos::ALL()), real(1));
+    };
+    for (const std::string name : {"th", "xi", "eta"}) {
+        pulse(name.c_str(), mid);
+        auto& tendency = state.get_field<3>("fe_tendency_" + name);
+        turbulence.calculate_tendencies<3>(state, name, tendency);
+        const Real observed = tendency.get_host_data()(mid, mid, mid) * DZ * DZ;
+        const Real expected = name == "th" ? real(-6) : real(-4);
+        check(std::abs(observed - expected) < tol, "wrong vertical diffusivity for " + name);
+    }
+    pulse("zeta", top);
+    auto& tendency = state.get_field<2>("fe_tendency_zeta");
+    turbulence.calculate_tendencies<2>(state, "zeta", tendency);
+    check(std::abs(tendency.get_host_data()(mid, mid) * DZ * DZ + real(2)) < tol,
+        "top zeta must use RKZ");
 }
 
 // ============================================================================
@@ -985,7 +1012,7 @@ make_configuration() {
 
   "physics": {
     "turbulence": {
-      "minimum_diffusivity_m2_s": 10.0,
+      "minimum_horizontal_diffusivity_m2_s": 10.0,
       "coefficient_cap": { "enable": false }
     }
   },
@@ -1100,16 +1127,32 @@ main(int argc, char** argv) {
         // Tests
         // ------------------------------------------------------------
 
-        // At rest both closure coefficients should reach the configured floor.
+        // At rest each direction should reach its own floor.
         fill_3d(state, "u_con", real(0));
         fill_3d(state, "v_con", real(0));
         turbulence.compute_coefficients(state, real(2));
         const int mid = HALO + 1;
         for (const auto* field : {"RKM", "RKH"}) {
             const auto values = state.get_field<3>(field).get_host_data();
-            report(field, values(mid, mid, mid) == real(10));
+            check(values(mid, mid, mid) == real(10), std::string(field) + " horizontal floor");
         }
 
+        for (const auto* field : {"RKZ", "RKQ"}) {
+            const auto values = state.get_field<3>(field).get_host_data();
+            check(values(mid, mid, mid) == real(1), std::string(field) + " vertical floor");
+        }
+        // Isolate the cell-volume cap with the extra stability limit disabled.
+        const Real area = EARTH_RADIUS * EARTH_RADIUS * DLON * DLAT *
+                          std::cos(LAT_SOUTH + real(1.5) * DLAT);
+        const Real volume_dt = real(1.6) * std::pow(area * DZ, real(2) / real(3));
+        turbulence.compute_coefficients(state, volume_dt);
+        for (const auto* field : {"RKM", "RKH", "RKZ", "RKQ"}) {
+            const auto values = state.get_field<3>(field).get_host_data();
+            check(std::abs(values(mid, mid, mid) - real(0.5)) <
+                      64 * std::numeric_limits<Real>::epsilon(),
+                std::string(field) + " cell-volume cap should override the minimum");
+        }
+        test_vertical_diffusivity(turbulence, state, grid);
         test_constant_fields(turbulence, state, grid);
 
         test_latitude_manufactured_solution(turbulence, state, grid);
@@ -1122,6 +1165,7 @@ main(int argc, char** argv) {
 
         test_directional_diffusion();
         auto affine = make_configuration();
+        affine["physics"]["turbulence"].erase("minimum_horizontal_diffusivity_m2_s");
         affine["physics"]["turbulence"]["coefficient_cap"]["enable"] = true;
         affine["grid"]["horizontal"]["geometry"] = {{"kind", "affine"}, {"dq1", DZ},
             {"dq2", DZ}, {"basis", {1.0, 0.5, 0.25, 1.125}}};
@@ -1140,6 +1184,13 @@ main(int argc, char** argv) {
         initialize_base_state(skew_state, skew_params, skew);
         TurbulenceProcess skew_turbulence(affine_config, skew, skew_params, skew_halo, skew_state);
         skew_turbulence.initialize(skew_state);
+        fill_3d(skew_state, "u_con", real(0));
+        fill_3d(skew_state, "v_con", real(0));
+        skew_turbulence.compute_coefficients(skew_state, real(1));
+        for (const auto* field : {"RKM", "RKH", "RKZ", "RKQ"}) {
+            const auto values = skew_state.get_field<3>(field).get_host_data();
+            check(values(mid, mid, mid) == real(1), std::string(field) + " default floor");
+        }
         test_affine_strain(skew_turbulence, skew_state, skew);
         // Inverse metric entries are 1.515625, -0.78125 and 1.0625. Include both
         // transverse gradients and the two vertical neighbors.
@@ -1147,6 +1198,17 @@ main(int argc, char** argv) {
         check(std::abs(skew_turbulence.diffusivity_cap(real(1)) * bound - real(0.8)) <
                   32 * std::numeric_limits<Real>::epsilon(),
             "affine diffusivity bound omitted mixed derivatives");
+        // The imposed strain exceeds both caps. Exercise a shorter step and then growth.
+        for (const Real dt : {real(256), real(128), real(256)}) {
+            skew_turbulence.compute_coefficients(skew_state, dt);
+            for (const auto* field : {"RKM", "RKH", "RKZ", "RKQ"}) {
+                const Real value = skew_state.get_field<3>(field).get_host_data()(
+                    HALO + 3, HALO + 3, HALO + 3);
+                check(std::abs(value * bound * dt - real(0.8)) <
+                          32 * std::numeric_limits<Real>::epsilon(),
+                    std::string(field) + " cap failed to track dt");
+            }
+        }
 
         // ------------------------------------------------------------
         // Summary

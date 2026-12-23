@@ -143,8 +143,7 @@ private:
     Core::FieldRef<3> ITYPEU_ref_;
     Core::FieldRef<3> ITYPEV_ref_;
     Core::FieldRef<3> ITYPEW_ref_;
-    Core::FieldRef<3> RKM_ref_;
-    Core::FieldRef<3> RKH_ref_;
+    Core::FieldRef<3> RKZ_ref_;
 };
 
 } // namespace Dynamics

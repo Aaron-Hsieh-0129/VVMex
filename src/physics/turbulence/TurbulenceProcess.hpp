@@ -169,7 +169,7 @@ private:
 
     VVM::Real deld_;   // Grid scale length
     VVM::Real ramd0s_; // Asymptotic mixing length squared
-    VVM::Real critmn_; // Minimum viscosity
+    VVM::Real horizontal_minimum_, vertical_minimum_;
 
     VVM::Real grav_;
     VVM::Real vk_;
@@ -223,6 +223,9 @@ private:
 
     Core::FieldRef<3> RKM_ref_;
     Core::FieldRef<3> RKH_ref_;
+    Core::FieldRef<3> RKZ_ref_;
+    Core::FieldRef<3> RKQ_ref_;
+    void exchange_coefficients(Core::State& state);
 };
 
 } // namespace Physics

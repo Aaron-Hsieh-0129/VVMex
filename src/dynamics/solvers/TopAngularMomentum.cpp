@@ -74,7 +74,7 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
     const auto rho = state.get_field<1>("rhobar").get_device_data();
     const auto face_rho = state.get_field<1>("rhobar_up").get_device_data();
     const auto dz = thickness.get_device_data();
-    const auto km = turbulence ? state.get_field<3>("RKM").get_device_data()
+    const auto kz = turbulence ? state.get_field<3>("RKZ").get_device_data()
                                : Core::Field<3>::ViewType();
     const auto strain = turbulence ? state.get_field<3>("R_eta").get_device_data()
                                    : Core::Field<3>::ViewType();
@@ -120,8 +120,8 @@ void TopAngularMomentum::predict(Core::State& state, const Core::Field<1>& thick
             Real torque = -drag * (m - reference);
             const Real sponge = torque;
             if (turbulence) {
-                const Real kface = real(0.25) * (km(t, j, i) + km(t, j, i + 1) +
-                                                  km(b, j, i) + km(b, j, i + 1));
+                const Real kface = real(0.25) * (kz(t, j, i) + kz(t, j, i + 1) +
+                                                  kz(b, j, i) + kz(b, j, i + 1));
                 torque -= r * face_rho(b) * kface * strain(b, j, i) * inv_mass;
             }
             if (diagnostics) {

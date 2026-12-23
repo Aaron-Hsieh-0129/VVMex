@@ -46,7 +46,7 @@ struct StabilityScan {
     using Real = VVM::Real;
     using value_type = StabilityRates;
     VVM::Driver::CourantMetric metric;
-    Kokkos::View<Real***> u, v, w, km, kh;
+    Kokkos::View<Real***> u, v, w, km, kh, kz, kq;
 
     KOKKOS_INLINE_FUNCTION void
     init(value_type& r) const {
@@ -66,8 +66,11 @@ struct StabilityScan {
         r.advection = Kokkos::isfinite(rate) ? Kokkos::max(r.advection, rate) : invalid;
         if (km.data()) {
             const Real m = km(k, j, i), t = kh(k, j, i);
-            r.diffusion = Kokkos::isfinite(m) && Kokkos::isfinite(t) && m >= 0 && t >= 0
-                              ? Kokkos::max(r.diffusion, Kokkos::max(m, t))
+            const Real z = kz(k, j, i), q = kq(k, j, i);
+            const Real maximum = Kokkos::max(Kokkos::max(m, t), Kokkos::max(z, q));
+            r.diffusion = Kokkos::isfinite(m) && Kokkos::isfinite(t) && m >= 0 && t >= 0 &&
+                                  Kokkos::isfinite(z) && Kokkos::isfinite(q) && z >= 0 && q >= 0
+                              ? Kokkos::max(r.diffusion, maximum)
                               : invalid;
         }
     }
@@ -85,10 +88,14 @@ max_stability_rates(VVM::Core::State& state,
         state.get_field<3>("v").get_device_data(),
         state.get_field<3>("w").get_device_data(),
         {},
+        {},
+        {},
         {}};
     if (unit_diffusion_rate > 0) {
         scan.km = state.get_field<3>("RKM").get_device_data();
         scan.kh = state.get_field<3>("RKH").get_device_data();
+        scan.kz = state.get_field<3>("RKZ").get_device_data();
+        scan.kq = state.get_field<3>("RKQ").get_device_data();
     }
     Kokkos::parallel_reduce("StabilityRates",
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h},

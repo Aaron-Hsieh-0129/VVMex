@@ -56,13 +56,14 @@ def main():
     fields = {"1d": ["thbar", "qvbar"], "2d": ["topo"]}
     config["netcdf_reader"] = {"source_file": str(work / "input.nc"), "variables_to_read": fields}
     config["physics"] = {"p3": {"enable_p3": True, "max_total_ni": 40000.},
-                         "turbulence": {"enable_turbulence": True, "minimum_diffusivity_m2_s": 10.}}
+                         "turbulence": {"enable_turbulence": True, "minimum_diffusivity_m2_s": 10.,
+                                        "minimum_vertical_diffusivity_m2_s": 1.}}
     variables = config["dynamics"]["prognostic_variables"]
     for name in "th qv qc qi qr qm nc ni nr bm".split():
         variables[name] = {"tendency_terms": {"advection": variables["xi"]["tendency_terms"]["advection"]}}
     config["dynamics"]["solver"].update(WRXMU=2 / (2 * np.pi / NX)**2, predict_top_angular_momentum=True)
     config["output"].update(precision="float64", restart_capable=True, output_initial_step=True,
-                            fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM RKH R_eta R_zeta".split())
+                            fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM RKH RKZ RKQ R_eta R_zeta".split())
 
     def run(tag, supplied, steps, restart=None, previous_dt=None):
         fields["3d"] = ["th", "qv", "u", "v", "w", "qc", "qi", *supplied]
@@ -127,9 +128,11 @@ def main():
         np.testing.assert_allclose(a["zeta"][:, -1], factor * a["u"][:, -1],
                                    rtol=1.e-10, atol=1.e-13)
         # In this stable cloud-top fixture stale theta halos trigger spurious mixing.
+        for name in ("RKZ", "RKQ"):
+            np.testing.assert_array_equal(a[name][-1], 1.)
         for name in ("RKM", "RKH"):
             np.testing.assert_array_equal(a[name][-1], config["physics"]["turbulence"]["minimum_diffusivity_m2_s"])
-        for name in "u v w th xi eta zeta nc ni qi RKM RKH R_eta R_zeta".split():
+        for name in "u v w th xi eta zeta nc ni qi RKM RKH RKZ RKQ R_eta R_zeta".split():
             assert np.isfinite(a[name][:]).all(), name
             np.testing.assert_allclose(b[name][:], a[name][:], rtol=1.e-10, atol=1.e-13, err_msg=name)
     sponge = {"enable": False, "vertical_velocity_profile": "implicit_momentum",
@@ -137,7 +140,7 @@ def main():
     config["dynamics"]["forcings"] = {"sponge_layer": sponge}
     disabled = run("disabled_sponge", ["nc", "ni"], 1)
     with h5py.File(files[1]) as original, h5py.File(disabled[1]) as inactive:
-        for name in "u v w th xi eta zeta RKM RKH".split():
+        for name in "u v w th xi eta zeta RKM RKH RKZ RKQ".split():
             np.testing.assert_allclose(inactive["Step0"][name][:], original["Step0"][name][:],
                                        rtol=1.e-10, atol=1.e-13, err_msg=name)
 

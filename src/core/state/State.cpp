@@ -408,6 +408,8 @@ State::State(const Utils::ConfigurationManager& config, const Grid& grid)
             "precip_ice_surf_flux",
             "RKM",
             "RKH",
+            "RKZ",
+            "RKQ",
             "topou",
             "topov",
             "sfc_flux_th",

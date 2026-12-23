@@ -185,6 +185,19 @@ physical_horizontal_shear_12(const CovariantHorizontalStrain& strain,
     return b11 * b12 * strain.r11 + (b11 * b22 + b21 * b12) * strain.r12 + b21 * b22 * strain.r22;
 }
 
+struct EddyCoefficients {
+    Core::Field<3>::ViewType km, kh, kz, kq;
+    Real horizontal_minimum, vertical_minimum;
+
+    KOKKOS_INLINE_FUNCTION void
+    store(int k, int j, int i, bool active, Real momentum, Real heat, Real cap) const {
+        km(k, j, i) = active ? Kokkos::min(Kokkos::max(momentum, horizontal_minimum), cap) : 0;
+        kh(k, j, i) = active ? Kokkos::min(Kokkos::max(heat, horizontal_minimum), cap) : 0;
+        kz(k, j, i) = active ? Kokkos::min(Kokkos::max(momentum, vertical_minimum), cap) : 0;
+        kq(k, j, i) = active ? Kokkos::min(Kokkos::max(heat, vertical_minimum), cap) : 0;
+    }
+};
+
 struct UnitVerticalDiffusionRate {
     Core::Field<1>::ViewType rho, rho_up, flex_mid, flex_up;
     Real inverse_dz_squared;
@@ -232,11 +245,16 @@ TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
           grid.get_local_total_points_y(),
           grid.get_local_total_points_x()) {
     implicit_momentum_sponge_ = Core::uses_implicit_momentum_sponge(config_);
-    critmn_ = config_.get_value<Real>("physics.turbulence.minimum_diffusivity_m2_s", real(1.0));
-    if (!std::isfinite(critmn_) || critmn_ < real(0.0)) {
-        throw std::invalid_argument(
-            "physics.turbulence.minimum_diffusivity_m2_s must be finite and nonnegative.");
-    }
+    const auto floor = [&](const char* key, Real fallback) {
+        const Real value = config_.get_value<Real>(key, fallback);
+        if (!std::isfinite(value) || value < real(0)) {
+            throw std::invalid_argument(std::string(key) + " must be finite and nonnegative.");
+        }
+        return value;
+    };
+    const Real minimum = floor("physics.turbulence.minimum_diffusivity_m2_s", real(1));
+    horizontal_minimum_ = floor("physics.turbulence.minimum_horizontal_diffusivity_m2_s", minimum);
+    vertical_minimum_ = floor("physics.turbulence.minimum_vertical_diffusivity_m2_s", minimum);
     coefficient_cap_enabled_ =
         config_.get_value<bool>("physics.turbulence.coefficient_cap.enable", false);
     coefficient_cap_safety_factor_ =
@@ -261,27 +279,19 @@ TurbulenceProcess::TurbulenceProcess(const Utils::ConfigurationManager& config,
                 grid_.geometry()));
     }
 
-    int nz = grid_.get_local_total_points_z();
-    int ny = grid_.get_local_total_points_y();
-    int nx = grid_.get_local_total_points_x();
-
-    auto dims = std::array<int, 3>{grid.get_local_total_points_z(),
+    const std::array<int, 3> dims{grid.get_local_total_points_z(),
         grid.get_local_total_points_y(),
         grid.get_local_total_points_x()};
-    if (!state.has_field("RKM")) {
-        state.add_field<3>("RKM",
-            dims,
-            Core::FieldMetadata{Core::GridStaggering::Centered,
-                "m2 s-1",
-                "turbulent eddy viscosity"});
-    }
-    if (!state.has_field("RKH")) {
-        state.add_field<3>("RKH",
-            dims,
-            Core::FieldMetadata{Core::GridStaggering::Centered,
-                "m2 s-1",
-                "turbulent eddy diffusivity"});
-    }
+    const auto add_coefficient = [&](const char* name, const char* description) {
+        if (!state.has_field(name)) {
+            state.add_field<3>(name, dims,
+                Core::FieldMetadata{Core::GridStaggering::Centered, "m2 s-1", description});
+        }
+    };
+    add_coefficient("RKM", "horizontal turbulent eddy viscosity");
+    add_coefficient("RKH", "horizontal turbulent eddy diffusivity");
+    add_coefficient("RKZ", "vertical turbulent eddy viscosity");
+    add_coefficient("RKQ", "vertical turbulent eddy diffusivity");
 
     dynamics_vars_ = {"xi", "eta", "zeta"};
     thermodynamics_vars_ = {"th", "qv"};
@@ -350,7 +360,8 @@ TurbulenceProcess::initialize(Core::State& state) {
     deld_ = std::pow(dx_ * dy_ * dz_, 1.0 / 3.0);
     ramd0s_ = std::pow(0.23 * deld_, 2.0);
     if (grid_.get_mpi_rank() == 0) {
-        std::cout << "[Turbulence] RKM/RKH minimum_m2_s=" << critmn_
+        std::cout << "[Turbulence] RKM/RKH minimum_m2_s=" << horizontal_minimum_
+                  << " RKZ/RKQ minimum_m2_s=" << vertical_minimum_
                   << " coefficient_cap=" << (coefficient_cap_enabled_ ? "on" : "off")
                   << std::endl;
     }
@@ -633,8 +644,11 @@ TurbulenceProcess::compute_coefficients(Core::State& state, VVM::Real dt) {
     const auto& ITYPEV = ITYPEV_ref_.get(state, "ITYPEV").get_device_data();
     const auto& ITYPEW = ITYPEW_ref_.get(state, "ITYPEW").get_device_data();
 
-    auto& rkm = RKM_ref_.get(state, "RKM").get_mutable_device_data();
-    auto& rkh = RKH_ref_.get(state, "RKH").get_mutable_device_data();
+    const EddyCoefficients coefficients{RKM_ref_.get(state, "RKM").get_mutable_device_data(),
+        RKH_ref_.get(state, "RKH").get_mutable_device_data(),
+        RKZ_ref_.get(state, "RKZ").get_mutable_device_data(),
+        RKQ_ref_.get(state, "RKQ").get_mutable_device_data(),
+        horizontal_minimum_, vertical_minimum_};
 
     const VVM::Real rdx = rdx_;
     const VVM::Real rdy = rdy_;
@@ -643,7 +657,6 @@ TurbulenceProcess::compute_coefficients(Core::State& state, VVM::Real dt) {
     const VVM::Real grav = grav_;
     const VVM::Real vk = vk_;
     const VVM::Real ramd0s = ramd0s_;
-    const VVM::Real critmn = critmn_;
     const Real volume_cap = real(0.8) * deld_ * deld_ / dt;
     const Real critmx = coefficient_cap_enabled_
         ? std::min(volume_cap, diffusivity_cap(dt)) : volume_cap;
@@ -720,23 +733,10 @@ TurbulenceProcess::compute_coefficients(Core::State& state, VVM::Real dt) {
                 }
             }
 
-            // Limiter
-            rkm_val = Kokkos::max(rkm_val, critmn);
-            rkh_val = Kokkos::max(rkh_val, critmn);
-            rkm_val = Kokkos::min(rkm_val, critmx);
-            rkh_val = Kokkos::min(rkh_val, critmx);
-
-            if (ITYPEW(k, j, i) != 1) {
-                rkh_val = real(0.);
-                rkm_val = real(0.);
-            }
-
-            rkm(k, j, i) = rkm_val;
-            rkh(k, j, i) = rkh_val;
+            coefficients.store(k, j, i, ITYPEW(k, j, i) == 1, rkm_val, rkh_val, critmx);
         });
 
-    halo_exchanger_.exchange_halos(RKM_ref_.get(state, "RKM"));
-    halo_exchanger_.exchange_halos(RKH_ref_.get(state, "RKH"));
+    exchange_coefficients(state);
 }
 
 template <size_t Dim>
@@ -744,7 +744,9 @@ void
 TurbulenceProcess::calculate_tendencies(
     Core::State& state, const std::string& var_name, Core::Field<Dim>& out_tendency) {
     const auto& RKM = RKM_ref_.get(state, "RKM").get_device_data();
+    const auto& RKZ = RKZ_ref_.get(state, "RKZ").get_device_data();
     const auto& RKH = RKH_ref_.get(state, "RKH").get_device_data();
+    const auto& RKQ = RKQ_ref_.get(state, "RKQ").get_device_data();
     const auto& var = state.get_field<3>(var_name).get_device_data();
     auto& tend = out_tendency.get_mutable_device_data();
     const auto& flex_height_coef_mid = params_.flex_height_coef_mid.get_device_data();
@@ -808,10 +810,10 @@ TurbulenceProcess::calculate_tendencies(
 
                     VVM::Real d2dz2 =
                         (flex_height_coef_mid(k + 1) * rhobar(k + 1) *
-                                (RKM(k + 1, j, i) + RKM(k + 1, j + 1, i)) *
+                                (RKZ(k + 1, j, i) + RKZ(k + 1, j + 1, i)) *
                                 (var(k + 1, j, i) - var(k, j, i)) * masks.val(k, j, i, VW1) -
                             flex_height_coef_mid(k) * rhobar(k) *
-                                (RKM(k, j, i) + RKM(k, j + 1, i)) *
+                                (RKZ(k, j, i) + RKZ(k, j + 1, i)) *
                                 (var(k, j, i) - var(k - 1, j, i)) * masks.val(k, j, i, VW2)) *
                         real(0.5) * rdz2 / (rhobar_up(k)) * flex_height_coef_up(k);
 
@@ -842,10 +844,10 @@ TurbulenceProcess::calculate_tendencies(
 
                     VVM::Real d2dz2 =
                         (flex_height_coef_mid(k + 1) * rhobar(k + 1) *
-                                (RKM(k + 1, j, i) + RKM(k + 1, j, i + 1)) *
+                                (RKZ(k + 1, j, i) + RKZ(k + 1, j, i + 1)) *
                                 (var(k + 1, j, i) - var(k, j, i)) * masks.val(k, j, i, UW1) -
                             flex_height_coef_mid(k) * rhobar(k) *
-                                (RKM(k, j, i) + RKM(k, j, i + 1)) *
+                                (RKZ(k, j, i) + RKZ(k, j, i + 1)) *
                                 (var(k, j, i) - var(k - 1, j, i)) * masks.val(k, j, i, UW2)) *
                         real(0.5) * rdz2 / rhobar_up(k) * flex_height_coef_up(k);
 
@@ -877,7 +879,7 @@ TurbulenceProcess::calculate_tendencies(
                     if (k == nz - h - 1) {
                         d2dz2 = -real(0.5) * flex_height_coef_mid(NK2) *
                                 (flex_height_coef_up(NK1) * rhobar_up(NK1) *
-                                    (RKH(NK2, j, i) + RKH(NK1, j, i)) *
+                                    (RKQ(NK2, j, i) + RKQ(NK1, j, i)) *
                                     (var(NK2, j, i) - var(NK1, j, i))) /
                                 rhobar(NK2) * rdz2;
                     }
@@ -885,10 +887,10 @@ TurbulenceProcess::calculate_tendencies(
                         d2dz2 =
                             real(0.5) * flex_height_coef_mid(k) *
                             (flex_height_coef_up(k) * rhobar_up(k) *
-                                    (RKH(k + 1, j, i) + RKH(k, j, i)) *
+                                    (RKQ(k + 1, j, i) + RKQ(k, j, i)) *
                                     (var(k + 1, j, i) - var(k, j, i)) * masks.val(k, j, i, WW1) -
                                 flex_height_coef_up(k - 1) * rhobar_up(k - 1) *
-                                    (RKH(k, j, i) + RKH(k - 1, j, i)) *
+                                    (RKQ(k, j, i) + RKQ(k - 1, j, i)) *
                                     (var(k, j, i) - var(k - 1, j, i)) * masks.val(k, j, i, WW2)) /
                             rhobar(k) * rdz2;
                     }
@@ -920,9 +922,9 @@ TurbulenceProcess::calculate_tendencies(
 
                     VVM::Real d2dz2 =
                         -(flex_height_coef_up(NK1) * rhobar_up(NK1) *
-                            (RKM(NK2, j, i) + RKM(NK2, j, i + 1) + RKM(NK2, j + 1, i) +
-                                RKM(NK2, j + 1, i + 1) + RKM(NK1, j, i) + RKM(NK1, j, i + 1) +
-                                RKM(NK1, j + 1, i) + RKM(NK1, j + 1, i + 1)) *
+                            (RKZ(NK2, j, i) + RKZ(NK2, j, i + 1) + RKZ(NK2, j + 1, i) +
+                                RKZ(NK2, j + 1, i + 1) + RKZ(NK1, j, i) + RKZ(NK1, j, i + 1) +
+                                RKZ(NK1, j + 1, i) + RKZ(NK1, j + 1, i + 1)) *
                             (var(NK2, j, i) - var(NK1, j, i))) *
                         real(0.125) * rdz2 / rhobar(NK2) * flex_height_coef_mid(NK2);
 
@@ -1072,8 +1074,11 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
 
     const auto& ITYPEW = ITYPEW_ref_.get(state, "ITYPEW").get_device_data();
 
-    auto& rkm = RKM_ref_.get(state, "RKM").get_mutable_device_data();
-    auto& rkh = RKH_ref_.get(state, "RKH").get_mutable_device_data();
+    const EddyCoefficients coefficients{RKM_ref_.get(state, "RKM").get_mutable_device_data(),
+        RKH_ref_.get(state, "RKH").get_mutable_device_data(),
+        RKZ_ref_.get(state, "RKZ").get_mutable_device_data(),
+        RKQ_ref_.get(state, "RKQ").get_mutable_device_data(),
+        horizontal_minimum_, vertical_minimum_};
 
     const auto geom_t =
         make_turbulence_geometry_device_view(grid_.geometry(), HorizontalLocation::T);
@@ -1081,7 +1086,6 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
     const VVM::Real rdz = rdz_;
     const VVM::Real grav = grav_;
     const VVM::Real vk = vk_;
-    const VVM::Real critmn = critmn_;
     const bool limit_coefficients = coefficient_cap_enabled_;
     const Real stable_coefficient_cap = diffusivity_cap(dt);
 
@@ -1172,29 +1176,22 @@ TurbulenceProcess::compute_generalized_coefficients(Core::State& state, VVM::Rea
                 }
             }
 
-            rkm_val = Kokkos::max(rkm_val, critmn);
-            rkh_val = Kokkos::max(rkh_val, critmn);
-
-            rkm_val = Kokkos::min(rkm_val, critmx);
-            rkh_val = Kokkos::min(rkh_val, critmx);
-
-            if (ITYPEW(k, j, i) != 1) {
-                rkm_val = real(0.0);
-                rkh_val = real(0.0);
-            }
-
-            rkm(k, j, i) = rkm_val;
-            rkh(k, j, i) = rkh_val;
+            coefficients.store(k, j, i, ITYPEW(k, j, i) == 1, rkm_val, rkh_val, critmx);
         });
 
-    auto& km = RKM_ref_.get(state, "RKM");
-    auto& kh = RKH_ref_.get(state, "RKH");
-    halo_exchanger_.exchange_halos(km);
-    halo_exchanger_.exchange_halos(kh);
+    exchange_coefficients(state);
+}
+
+void
+TurbulenceProcess::exchange_coefficients(Core::State& state) {
+    const std::vector<Core::Field<3>*> fields{&RKM_ref_.get(state, "RKM"),
+        &RKH_ref_.get(state, "RKH"), &RKZ_ref_.get(state, "RKZ"), &RKQ_ref_.get(state, "RKQ")};
+    halo_exchanger_.exchange_multiple_halos(fields);
     if (grid_.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Bounded) {
         Core::Boundary::HorizontalBoundaryStencils wall(grid_);
-        wall.fill_physical_q2_neumann_halos(km);
-        wall.fill_physical_q2_neumann_halos(kh);
+        for (auto* field : fields) {
+            wall.fill_physical_q2_neumann_halos(*field);
+        }
     }
 }
 
@@ -1204,6 +1201,7 @@ TurbulenceProcess::calculate_generalized_scalar_tendency(
     using Dynamics::Operators::load_scalar_stencil_at_t;
 
     const auto& RKH = RKH_ref_.get(state, "RKH").get_device_data();
+    const auto& RKQ = RKQ_ref_.get(state, "RKQ").get_device_data();
     const auto& var = state.get_field<3>(var_name).get_device_data();
     auto& tend = out_tendency.get_mutable_device_data();
 
@@ -1266,17 +1264,17 @@ TurbulenceProcess::calculate_generalized_scalar_tendency(
             if (k == NK2) {
                 vertical =
                     -real(0.5) * flex_height_coef_mid(NK2) *
-                    (flex_height_coef_up(NK1) * rhobar_up(NK1) * (RKH(NK2, j, i) + RKH(NK1, j, i)) *
+                    (flex_height_coef_up(NK1) * rhobar_up(NK1) * (RKQ(NK2, j, i) + RKQ(NK1, j, i)) *
                         (var(NK2, j, i) - var(NK1, j, i))) /
                     rhobar(NK2) * rdz2;
             }
             else {
                 vertical =
                     real(0.5) * flex_height_coef_mid(k) *
-                    (flex_height_coef_up(k) * rhobar_up(k) * (RKH(k + 1, j, i) + RKH(k, j, i)) *
+                    (flex_height_coef_up(k) * rhobar_up(k) * (RKQ(k + 1, j, i) + RKQ(k, j, i)) *
                             (var(k + 1, j, i) - var(k, j, i)) * masks.val(k, j, i, WW1) -
                         flex_height_coef_up(k - 1) * rhobar_up(k - 1) *
-                            (RKH(k, j, i) + RKH(k - 1, j, i)) * (var(k, j, i) - var(k - 1, j, i)) *
+                            (RKQ(k, j, i) + RKQ(k - 1, j, i)) * (var(k, j, i) - var(k - 1, j, i)) *
                             masks.val(k, j, i, WW2)) /
                     rhobar(k) * rdz2;
             }
@@ -1292,6 +1290,7 @@ TurbulenceProcess::calculate_generalized_zeta_tendency(Core::State& state,
     using Dynamics::Operators::load_scalar_stencil_at_z;
 
     const auto& RKM = RKM_ref_.get(state, "RKM").get_device_data();
+    const auto& RKZ = RKZ_ref_.get(state, "RKZ").get_device_data();
     const auto& zeta = state.get_field<3>("zeta").get_device_data();
 
     auto& tend = out_tendency.get_mutable_device_data();
@@ -1341,14 +1340,14 @@ TurbulenceProcess::calculate_generalized_zeta_tendency(Core::State& state,
                 km_n * grad.q2_at_u_jp1_i,
                 km_s * grad.q2_at_u_j_i);
 
-            const VVM::Real km_vertical =
-                (RKM(NK2, j, i) + RKM(NK2, j, i + 1) + RKM(NK2, j + 1, i) + RKM(NK2, j + 1, i + 1) +
-                    RKM(NK1, j, i) + RKM(NK1, j, i + 1) + RKM(NK1, j + 1, i) +
-                    RKM(NK1, j + 1, i + 1)) *
+            const VVM::Real kz_vertical =
+                (RKZ(NK2, j, i) + RKZ(NK2, j, i + 1) + RKZ(NK2, j + 1, i) + RKZ(NK2, j + 1, i + 1) +
+                    RKZ(NK1, j, i) + RKZ(NK1, j, i + 1) + RKZ(NK1, j + 1, i) +
+                    RKZ(NK1, j + 1, i + 1)) *
                 real(0.125);
 
             const VVM::Real vertical = -flex_height_coef_up(NK1) * rhobar_up(NK1) *
-                                       flex_height_coef_mid(NK2) * km_vertical *
+                                       flex_height_coef_mid(NK2) * kz_vertical *
                                        (zeta(NK2, j, i) - zeta(NK1, j, i)) * rdz2 / rhobar(NK2);
 
             tend(j, i) = implicit_vertical ? horizontal : horizontal + vertical;
@@ -1361,6 +1360,7 @@ TurbulenceProcess::calculate_generalized_xi_tendency(Core::State& state,
     using Dynamics::Operators::load_scalar_stencil_at_v;
 
     const auto& RKM = RKM_ref_.get(state, "RKM").get_device_data();
+    const auto& RKZ = RKZ_ref_.get(state, "RKZ").get_device_data();
 
     const auto& xi = state.get_field<3>("xi").get_device_data();
     auto& tend = out_tendency.get_mutable_device_data();
@@ -1418,9 +1418,9 @@ TurbulenceProcess::calculate_generalized_xi_tendency(Core::State& state,
             const VVM::Real vertical =
                 real(0.5) * flex_height_coef_up(k) *
                 (flex_height_coef_mid(k + 1) * rhobar(k + 1) *
-                        (RKM(k + 1, j, i) + RKM(k + 1, j + 1, i)) *
+                        (RKZ(k + 1, j, i) + RKZ(k + 1, j + 1, i)) *
                         (xi(k + 1, j, i) - xi(k, j, i)) * masks.val(k, j, i, VW1) -
-                    flex_height_coef_mid(k) * rhobar(k) * (RKM(k, j, i) + RKM(k, j + 1, i)) *
+                    flex_height_coef_mid(k) * rhobar(k) * (RKZ(k, j, i) + RKZ(k, j + 1, i)) *
                         (xi(k, j, i) - xi(k - 1, j, i)) * masks.val(k, j, i, VW2)) *
                 rdz2 / rhobar_up(k);
 
@@ -1434,6 +1434,7 @@ TurbulenceProcess::calculate_generalized_eta_tendency(Core::State& state,
     using Dynamics::Operators::load_scalar_stencil_at_u;
 
     const auto& RKM = RKM_ref_.get(state, "RKM").get_device_data();
+    const auto& RKZ = RKZ_ref_.get(state, "RKZ").get_device_data();
 
     const auto& eta = state.get_field<3>("eta").get_device_data();
     auto& tend = out_tendency.get_mutable_device_data();
@@ -1491,9 +1492,9 @@ TurbulenceProcess::calculate_generalized_eta_tendency(Core::State& state,
             const VVM::Real vertical =
                 real(0.5) * flex_height_coef_up(k) *
                 (flex_height_coef_mid(k + 1) * rhobar(k + 1) *
-                        (RKM(k + 1, j, i) + RKM(k + 1, j, i + 1)) *
+                        (RKZ(k + 1, j, i) + RKZ(k + 1, j, i + 1)) *
                         (eta(k + 1, j, i) - eta(k, j, i)) * masks.val(k, j, i, UW1) -
-                    flex_height_coef_mid(k) * rhobar(k) * (RKM(k, j, i) + RKM(k, j, i + 1)) *
+                    flex_height_coef_mid(k) * rhobar(k) * (RKZ(k, j, i) + RKZ(k, j, i + 1)) *
                         (eta(k, j, i) - eta(k - 1, j, i)) * masks.val(k, j, i, UW2)) *
                 rdz2 / rhobar_up(k);
 
