@@ -1,6 +1,7 @@
 # When radiation and the surface process recompute their coefficients.
 add_vvm_unit_test(test_process_scheduling)
 add_vvm_unit_test(test_adaptive_time_step)
+add_vvm_unit_test(test_initialization_config LIBRARIES vvm_utils)
 
 # What the stale-SST cleanup in main() is allowed to delete, and that it treats
 # every character in output_dir / output_filename_prefix as a filename character
