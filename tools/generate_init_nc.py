@@ -9,7 +9,6 @@ import sys
 
 import netCDF4 as nc
 import numpy as np
-import xarray as xr
 from scipy import stats
 
 VVM_ROOT = os.environ.get("VVM_ROOT")
@@ -268,7 +267,22 @@ roll_idx_x = NX // 2
 roll_idx_y = 0  # GRID_CONFIG['ny']//4
 print(f"[Info] Surface-field roll: x={roll_idx_x}, y={roll_idx_y} grid cells")
 
-FILENAME = os.environ.get('VVM_INIT_OUTPUT', config['netcdf_reader']['source_file'])
+initial = config.get('initial_conditions', {})
+if 'type' in initial:
+    if 'netcdf_reader' in config:
+        raise ValueError("Choose either initial_conditions.type or legacy netcdf_reader")
+    if initial['type'] == 'spatial':
+        raise ValueError("This surface generator cannot create a 3-D spatial atmosphere")
+    reader = initial
+    destination = initial.get('surface_file')
+else:
+    reader = config.get('netcdf_reader', {})
+    destination = reader.get('source_file')
+FILENAME = os.environ.get('VVM_INIT_OUTPUT', destination)
+if not FILENAME:
+    raise ValueError("Specify initial_conditions.surface_file or VVM_INIT_OUTPUT")
+if initial.get('source_file') and os.path.realpath(FILENAME) == os.path.realpath(initial['source_file']):
+    raise ValueError("The surface output would overwrite the atmospheric input")
 output_directory = os.path.dirname(FILENAME)
 if output_directory:
     os.makedirs(output_directory, exist_ok=True)
@@ -1073,15 +1087,15 @@ for var_name, info in variables_config.items():
             f"Variable '{var_name}' has shape {np.shape(info['data'])}; "
             f"expected {expected_shape}")
 
-requested_variables = config.get('netcdf_reader', {}).get('variables_to_read', {})
+requested_variables = reader.get('variables_to_read', {})
 if not isinstance(requested_variables, dict):
-    raise ValueError("netcdf_reader.variables_to_read must be an object")
+    raise ValueError("variables_to_read must be an object")
 requested_spatial = set()
 for dimension in ('2d', '3d'):
     names = requested_variables.get(dimension, [])
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         raise ValueError(
-            f"netcdf_reader.variables_to_read.{dimension} must be a list of names")
+            f"variables_to_read.{dimension} must be a list of names")
     requested_spatial.update(names)
 missing_requested = sorted(requested_spatial.difference(variables_config))
 if missing_requested:

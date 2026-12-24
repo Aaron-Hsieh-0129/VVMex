@@ -16,7 +16,12 @@ parser.add_argument('config', type=Path)
 args = parser.parse_args()
 config = json.loads(args.config.read_text())
 path = Path(config['output']['output_dir'])/(config['output']['output_filename_prefix']+'.bp')
-with netCDF4.Dataset(config['netcdf_reader']['source_file']) as source, adios2.FileReader(str(path)) as output:
+ic = config.get('initial_conditions', {})
+if 'type' in ic:
+    source_file = ic['source_file'] if ic['type'] == 'spatial' else ic['surface_file']
+else:
+    source_file = config['netcdf_reader']['source_file']
+with netCDF4.Dataset(source_file) as source, adios2.FileReader(str(path)) as output:
     assert output.read_attribute('horizontal_geometry') == 'regular_latlon'
     expected = np.asarray(source['topo'][:]).copy()
     expected[expected == 0] = config['grid']['horizontal']['n_halo_cells']-1

@@ -29,9 +29,10 @@ class PBSSubmissionTests(unittest.TestCase):
         (self.root / "tools/core_run.sh").touch()
         self.config = self.root / "case.json"
 
-    def run_main(self, options, backend="gpu", engine="HDF5"):
+    def run_main(self, options, backend="gpu", engine="HDF5", inputs=None):
         self.config.write_text(json.dumps({
             "output": {"engine": engine, "output_dir": str(self.root / "output")},
+            **(inputs or {}),
         }))
         env = {"VVM_ROOT": str(self.root), "VVM_BACKEND": backend}
         old_cwd = os.getcwd()
@@ -39,7 +40,7 @@ class PBSSubmissionTests(unittest.TestCase):
         with patch.object(sys, "argv", ["submit.py", "-c", str(self.config),
                                         "--preset", "derecho", *options]), \
                 patch.object(submit, "setup_environment", return_value=env), \
-                patch.object(submit, "create_code_snapshot"), \
+                patch.object(submit, "create_code_snapshot") as snapshot, \
                 patch.object(submit, "write_submit_command"), \
                 patch.object(submit, "resolve_partition", return_value=("normal", None)) as resolve, \
                 patch.object(submit, "query_node_resources") as query, \
@@ -47,8 +48,23 @@ class PBSSubmissionTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()):
             run.return_value = subprocess.CompletedProcess([], 0, "12345.server\n", "")
             submit.main()
+        self.snapshot_inputs = snapshot.call_args.args[3]
         self.scheduler_calls = run.call_args_list
         return run.call_args_list[0], resolve, query
+
+    def test_snapshot_initial_inputs(self):
+        profile = str(self.root / "profile.txt")
+        surface = str(self.root / "surface.nc")
+        args = ["--scheduler", "pbs", "-A", "PROJECT", "--nodes", "1", "--compute", "1"]
+        for inputs, expected in [
+            ({"initial_conditions": {"type": "profile", "source_file": profile,
+                                     "surface_file": surface}}, [profile, surface]),
+            ({"initial_conditions": {"type": "spatial", "source_file": surface}}, [surface]),
+            ({"initial_conditions": {"source_file": profile},
+              "netcdf_reader": {"source_file": surface}}, [profile, surface]),
+        ]:
+            self.run_main(args, inputs=inputs)
+            self.assertEqual(self.snapshot_inputs, expected)
 
     def test_pbs_sst_requests_compute_and_io_cpus_but_only_compute_gpus(self):
         call, resolve, query = self.run_main([

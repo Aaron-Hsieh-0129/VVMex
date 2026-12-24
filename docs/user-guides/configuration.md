@@ -47,7 +47,7 @@ The full `submit.py` option list is in [Job submission](job-submission.md#full-o
 Most experiments follow the same editing order:
 
 1. Set the grid and time controls (`grid`, `simulation`).
-2. Choose the sounding profile and spatial NetCDF inputs (`initial_conditions`, `netcdf_reader`).
+2. Choose the input type and files under `initial_conditions`.
 3. Choose restart behavior, if any (`restart`).
 4. Choose output engine, fields, and subdomain (`output`).
 5. Enable dynamics forcings and tendency terms (`dynamics`).
@@ -194,7 +194,7 @@ Copy and edit this starter grid:
 | `variable_dt.cfl_target` | real | `0.5` | Target Courant number in (0, 1]. Ignored when disabled. |
 | `variable_dt.max_step_increase_pct` | real | omitted | Set a percentage in (0, 100] to enable gradual growth and the explicit diffusion check. Omit for halving and doubling. |
 | `output_interval_s` | real | *required* | Positive output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
-| `idealized_test` | string | `"none"` | Selects initialization and, for the dynamics benchmarks, whether to diagnose winds. |
+| `idealized_test` | string | `"none"` | Legacy selector for the cases below. Omit when using `initial_conditions.type`. |
 
 | Mode | Inputs |
 | --- | --- |
@@ -211,8 +211,7 @@ Copy and edit these small-run values:
   "simulation": {
     "total_time_s": 1500.0,
     "dt_s": 1.0,
-    "output_interval_s": 50.0,
-    "idealized_test": "none"
+    "output_interval_s": 50.0
   }
 }
 ```
@@ -266,7 +265,83 @@ enabled for protection against increases within the current step.
 
 ## `initial_conditions`
 
-The one-dimensional sounding/profile and optional initial perturbations.
+Choose one input type under `initial_conditions`. The grid still determines
+the geometry. Omit `simulation.idealized_test`, `initial_conditions.format`,
+legacy case blocks and `netcdf_reader` when specifying `type`. Existing JSON
+files without `type` keep their original reader settings and defaults.
+
+### One spatial file
+
+For a bounded regular latitude-longitude (RLL) grid, use a single model-grid
+NetCDF file. An ERA5 file must already have been converted to the VVMex grid.
+
+```json
+{
+  "initial_conditions": {
+    "type": "spatial",
+    "source_file": "era5.nc"
+  }
+}
+```
+
+The file supplies the reference profiles `thbar` and `qvbar`, terrain `topo`
+in grid indices, and staggered atmospheric fields `th`, `qv`, `u`, `v` and `w`.
+The model diagnoses vorticity from the input winds. It reads `psi`, `chi`
+and `chinm1` when present. With P3 enabled it also reads available hydrometeor
+fields. Missing `nc` and `ni` are derived independently on cold start.
+A supplied zero counts as data.
+
+### Sounding and surface
+
+```json
+{
+  "initial_conditions": {
+    "type": "profile",
+    "source_file": "./rundata/initial_conditions/profiles/default_cases/RCEMIP_VVM_300k_init.txt",
+    "surface_file": "./rundata/initial_conditions/spatial/default_cases/rcemip.nc"
+  }
+}
+```
+
+This Cartesian example uses the RCEMIP grid. `tools/generate_init_nc.py` writes
+the surface file for profile cases. It cannot generate the 3-D atmosphere.
+For an RLL aquaplanet, use
+a matching surface grid. The RLL profile path starts with zero zonal flow
+and no jet perturbation. Cartesian profiles retain the sounding winds.
+For prescribed Cartesian flow benchmarks, set `dynamics.test` to
+`advection_u`, `advection_v`, `advection_w`, `stretching` or `twisting`.
+Only these tests disable wind recovery.
+
+Both file-based types read `topo` from the same file as the surface fields.
+Set `"terrain": "flat"` to skip it. A flat profile may omit `surface_file`
+when surface physics is disabled. RLL coordinates come from the grid.
+Enabled physics selects additional surface fields. `Tg_source` defaults to
+`netcdf` with surface physics and `atmosphere` otherwise. For exact field
+selection, move the entire legacy `variables_to_read` object and `Tg_source`
+under `initial_conditions`. Keep the original inputs available on restart.
+The separate `restart` block still identifies the checkpoint.
+
+### Analytic cases
+
+```json
+{
+  "initial_conditions": {
+    "type": "analytic",
+    "case": "gaussian_mountain",
+    "source_file": "./rundata/initial_conditions/profiles/default_cases/profile_dry.txt",
+    "parameters": {"height_m": 800, "half_width_m": 2000}
+  }
+}
+```
+
+The Cartesian Gaussian mountain requires a text profile. `warm_bubble`
+uses the 2-D bubble with `radius_m` of 1000 and `temperature_anomaly_K`
+of 5 by default. It accepts a profile and surface file. The existing
+`2dbubble`, `3dbubble` and `topo` names are also accepted. For an analytic
+RLL `barotropic_jet` or `rll_mountain`, put jet and mountain parameters
+together in `parameters`. The jet case defaults to 1.
+
+### Legacy input keys and shared options
 
 For `simulation.idealized_test = "none"`, set `format` to `txt` and provide
 both `initial_conditions.source_file` and `netcdf_reader.source_file`.
@@ -352,7 +427,7 @@ For experimental periodic latitude, set `topology.q2` to `periodic` and
 `geometry.experimental_periodic_latitude` to true under `grid.horizontal`.
 This requires `rll_mountain`, `zonal_flow: true` and `perturbation_scale: 0`.
 
-The following **partial configuration** uses the stretched grid above.
+The following **legacy configuration fragment** uses the stretched grid above.
 Replace the spatial path with a matching terrain file. The text profile
 supplies the reference atmosphere and the NetCDF file supplies the surface.
 
@@ -383,7 +458,7 @@ supplies the reference atmosphere and the NetCDF file supplies the surface.
 }
 ```
 
-For these two RLL modes, use the following rules when merging the blocks.
+For legacy RLL configurations, use the following rules when merging the blocks.
 
 - A dry analytic case omits external input files. For a text sounding,
   set `initial_conditions.format` to `txt` and supply `initial_conditions.source_file`.
@@ -414,7 +489,7 @@ For these two RLL modes, use the following rules when merging the blocks.
 
 ## `netcdf_reader`
 
-Spatial two-dimensional fields such as longitude, latitude, topography, land mask, vegetation, soil, and surface parameters.
+Legacy NetCDF reader settings. With `initial_conditions.type`, put input options directly under `initial_conditions`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |

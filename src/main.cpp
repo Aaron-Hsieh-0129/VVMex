@@ -260,7 +260,7 @@ print_usage(const char* argv0) {
         << case_dir
         << "\n"
            "  3. In that file, point output.output_dir at a directory you can write, and\n"
-           "     check initial_conditions.source_file / netcdf_reader.source_file exist.\n"
+           "     check initial_conditions.source_file, surface_file and legacy netcdf_reader.source_file.\n"
            "  4. Run it:\n"
            "       ./submit.py --local --preset <preset> -c "
         << example
