@@ -20,14 +20,7 @@ Model::Model(const Utils::ConfigurationManager& config,
         stability_ = std::make_unique<StabilityDiagnostics>(grid_);
     }
 
-    std::string mode = config_.get_value<std::string>("simulation.idealized_test", "none");
-    std::vector<std::string> no_solver_mode = {"advection_u",
-        "advection_v",
-        "advection_w",
-        "stretching",
-        "twisting"};
-    auto it = std::find(no_solver_mode.begin(), no_solver_mode.end(), mode);
-    if (it != no_solver_mode.end()) {
+    if (config_.initialization().prescribed_winds()) {
         wind_solver_ = false;
         if (Core::vertical_velocity_profile(config_) == Core::VerticalVelocityProfile::ImplicitW) {
             throw std::invalid_argument("implicit_w requires a test case with wind recovery.");

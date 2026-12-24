@@ -1017,7 +1017,7 @@ DynamicalCore::update_vorticity(VVM::Real dt) {
     // physical xi / eta.
     sync_physical_horizontal_vorticity_from_contravariant();
 
-    if (config_.get_value<std::string>("simulation.idealized_test", "none") != "twisting") {
+    if (config_.initialization().dynamics_test != "twisting") {
         compute_zeta_vertical_structure(state_);
         if (enable_turbulence_ &&
             grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {

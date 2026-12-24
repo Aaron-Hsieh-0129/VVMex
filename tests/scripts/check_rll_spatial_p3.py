@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise cloud number inputs, the RLL wall and a step-zero HDF5 restart."""
 import argparse
+from copy import deepcopy
 import json
 from pathlib import Path
 import subprocess
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 NX, NY, NZ = 32, 16, 12
 
 
-def write_input(path):
+def write_input(path, omit=()):
     k, j, i = np.indices((NZ, NY, NX))
     with netcdf_file(path, "w") as source:
         for dim, size in (("nx", NX), ("ny", NY), ("nz", NZ)):
@@ -34,7 +35,8 @@ def write_input(path):
             "nc": 123456., "ni": 12345.,
         }
         for name, values in fields.items():
-            source.createVariable(name, "d", ("nz", "ny", "nx"))[:] = values
+            if name not in omit:
+                source.createVariable(name, "d", ("nz", "ny", "nx"))[:] = values
 
 
 def main():
@@ -63,9 +65,9 @@ def main():
         variables[name] = {"tendency_terms": {"advection": variables["xi"]["tendency_terms"]["advection"]}}
     config["dynamics"]["solver"].update(WRXMU=2 / (2 * np.pi / NX)**2, predict_top_angular_momentum=True)
     config["output"].update(precision="float64", restart_capable=True, output_initial_step=True,
-                            fields_to_output="u v w th xi eta zeta qc qi nc ni pbar pibar RKM RKH RKZ RKQ R_eta R_zeta".split())
+                            fields_to_output="u v w th qv topo xi eta zeta qc qi nc ni pbar pibar RKM RKH RKZ RKQ R_eta R_zeta".split())
 
-    def run(tag, supplied, steps, restart=None, previous_dt=None):
+    def run(tag, supplied, steps, restart=None, previous_dt=None, typed_file=None):
         fields["3d"] = ["th", "qv", "u", "v", "w", "qc", "qi", *supplied]
         config["simulation"]["total_time_s"] = steps
         config["output"]["output_dir"] = str(work / tag)
@@ -79,7 +81,14 @@ def main():
         else:
             config.pop("restart", None)
         path = work / f"{tag}.json"
-        path.write_text(json.dumps(config, indent=2))
+        case = deepcopy(config)
+        if typed_file:
+            del case["simulation"]["idealized_test"]
+            del case["netcdf_reader"]
+            case["initial_conditions"] = {"type": "spatial", "source_file": str(typed_file)}
+            if "surface_process" in config["physics"]:
+                case["initial_conditions"]["Tg_source"] = "atmosphere"
+        path.write_text(json.dumps(case, indent=2))
         cmd = [args.launcher, *mpi_bind_args(), "-n", str(args.ranks)]
         if args.wrapper:
             cmd.append(args.wrapper)
@@ -92,8 +101,19 @@ def main():
         assert len(snapshots) == steps - start + 1, f"Missing {tag} snapshots, see {log}"
         return snapshots
 
+    def compare(legacy, typed):
+        assert len(legacy) == len(typed)
+        for left, right in zip(legacy, typed):
+            with h5py.File(left) as a, h5py.File(right) as b:
+                for name in config["output"]["fields_to_output"] + ["model_step", "model_time_s"]:
+                    np.testing.assert_array_equal(a["Step0"][name][()], b["Step0"][name][()],
+                                                  err_msg=f"{right} {name}")
+
     for supplied in ([], ["nc"], ["ni"]):
         files = run("cold" + "".join(supplied), supplied, 0)
+        if not supplied:
+            write_input(work / "mass.nc", omit=("nc", "ni"))
+            compare(files, run("auto_mass", [], 0, typed_file=work / "mass.nc"))
         with h5py.File(files[0]) as f:
             a = f["Step0"]
             expected_nc = 123456. if "nc" in supplied else a["qc"][:] / 4.1887902e-12
@@ -106,6 +126,9 @@ def main():
     # The checkpoint supplies both number fields, even with neither in the spatial list.
     files = run("both", ["nc", "ni"], 1)
     resumed = run("restart", [], 1, files[0])
+    typed = run("auto", [], 1, typed_file=work / "input.nc")
+    compare(files, typed)
+    compare(resumed, run("auto_restart", [], 1, typed[0], typed_file=work / "mass.nc"))
     geometry = config["grid"]["horizontal"]["geometry"]
     south, north = np.deg2rad(geometry["latitude_bounds_deg"])
     dy = (north - south) / NY
@@ -214,6 +237,7 @@ def main():
     config["simulation"]["variable_dt"] = dict(enable=True, cfl_target=4.e-5, max_step_increase_pct=5)
     config["output"]["fields_to_output"].extend(["cmx", "VEN2D", "hfx", "le", "st1"])
     surface = run("noah", ["nc", "ni"], 8)
+    compare(surface[:2], run("auto_noah", [], 1, typed_file=work / "input.nc"))
     with h5py.File(surface[0]) as start, h5py.File(surface[1]) as first, \
             h5py.File(surface[3]) as before, h5py.File(surface[4]) as end, \
             h5py.File(surface[5]) as after:

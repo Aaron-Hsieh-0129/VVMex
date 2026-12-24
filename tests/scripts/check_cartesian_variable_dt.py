@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Check Cartesian CFL selection and the implicit vertical drag in a translating bubble."""
 import argparse
+from copy import deepcopy
 import json
 import re
 from pathlib import Path
@@ -43,12 +44,22 @@ def main():
     config["output"].update(output_initial_step=True, precision="float64",
                             fields_to_output=fields, restart_capable=True)
 
-    def run(tag, variable, damp):
+    def run(tag, variable, damp, typed=False):
         config["simulation"]["variable_dt"] = variable
         sponge["enable"] = damp
         config["output"]["output_dir"] = str(work / tag)
         path = work / f"{tag}.json"
-        path.write_text(json.dumps(config))
+        case = deepcopy(config)
+        if typed:
+            mode = case["simulation"].pop("idealized_test")
+            reader = case.pop("netcdf_reader")
+            ic = case["initial_conditions"]
+            del ic["format"]
+            ic.update(type="profile", surface_file=reader["source_file"], Tg_source="atmosphere")
+            if mode == "2dbubble":
+                ic.update(type="analytic", case="warm_bubble", Tg_source="netcdf",
+                          parameters={"radius_m": 1000., "temperature_anomaly_K": 5.})
+        path.write_text(json.dumps(case))
         cmd = [args.launcher, *mpi_bind_args(), "-n", str(args.ranks)]
         if args.wrapper:
             cmd.append(args.wrapper)
@@ -70,6 +81,9 @@ def main():
 
     # Positive-face rate = 30/100 + 10/200 = 0.35 per second.
     fixed, _ = run("fixed", dict(enable=False), False)
+    bubble, _ = run("typed_bubble", dict(enable=False), False, typed=True)
+    for name in fixed:
+        np.testing.assert_array_equal(fixed[name], bubble[name], err_msg=name)
     full, _ = run("full", dict(enable=True, cfl_target=0.8), True)
     assert fixed["model_step"] == full["model_step"] == 1
     w = full["w"]
@@ -134,6 +148,10 @@ def main():
     uv = np.array([30., 10.])
     for tag, start in (("inertial", 0), ("resumed", 4)):
         data, log = run(tag, options, True)
+        if start == 0:
+            profile_data, _ = run("typed_profile", options, True, typed=True)
+            for name in data:
+                np.testing.assert_array_equal(data[name], profile_data[name], err_msg=name)
         changes = {float(t): float(dt) for t, dt in re.findall(r"\[CFL\] t=(\S+) dt=(\S+)", log)}
         t, previous, old_rhs = start, None, None
         for _ in range(3):

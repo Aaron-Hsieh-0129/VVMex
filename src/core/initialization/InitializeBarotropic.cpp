@@ -22,7 +22,7 @@ jet(Real latitude, int experiment, Real amplitude) {
 
 void
 Initializer::initialize_barotropic_jet() const {
-    validate_rll_idealized(config_, GridSpecification::from_config(config_));
+    validate_rll_configuration(config_, GridSpecification::from_config(config_));
     const int h = grid_.get_halo_cells();
     const int nz = grid_.get_local_total_points_z();
     const int ny = grid_.get_local_total_points_y();
@@ -48,7 +48,7 @@ Initializer::initialize_barotropic_jet() const {
         return south + (real(j) + real(.5)) * dphi;
     };
     const bool zonal_mountain =
-        is_rll_mountain(config_) &&
+        uses_rll_channel(config_) &&
         config_.get_value<bool>("initial_conditions.rll_mountain.zonal_flow", false);
     const Real mountain_u0 =
         config_.get_value<Real>("initial_conditions.rll_mountain.u0_m_s", real(20.0));
@@ -56,7 +56,7 @@ Initializer::initialize_barotropic_jet() const {
         throw std::runtime_error("RLL mountain u0_m_s must be finite.");
     }
     Real jet_shift = real(0.);
-    const bool rll_mountain = is_rll_mountain(config_);
+    const bool rll_mountain = uses_rll_channel(config_);
     if (!zonal_mountain && rll_mountain &&
         config_.has_key("initial_conditions.rll_mountain.jet_center_latitude_deg")) {
         const Real original_center = experiment == 1 ? real(0.) : pi / real(32.);

@@ -7,7 +7,7 @@
 #include <iostream>
 #include <mpi.h>
 
-#include "../../externals/json/json.hpp"
+#include "InitializationConfig.hpp"
 
 namespace VVM {
 namespace Utils {
@@ -16,6 +16,8 @@ class ConfigurationManager {
 public:
     // Constructor: Load the configuration file path
     explicit ConfigurationManager(const std::string& config_file_path);
+
+    const InitializationConfig& initialization() const { return initialization_; }
 
     // Get configuration value of any type
     template <typename T>
@@ -32,6 +34,7 @@ public:
     void print_config() const;
 
 private:
+    InitializationConfig initialization_;
     nlohmann::json m_config_data; // Store parsed JSON data
 
     // Helper function: Find JSON node by key_path (e.g. "grid.nx")

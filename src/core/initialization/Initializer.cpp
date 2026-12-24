@@ -26,11 +26,6 @@ ends_with(const std::string& value, const std::string& suffix) {
     return value.size() >= suffix.size() &&
            value.compare(value.size() - suffix.size(), suffix.size(), suffix) == 0;
 }
-
-bool
-is_standard_test(const Utils::ConfigurationManager& config) {
-    return config.get_value<std::string>("simulation.idealized_test", "none") != "none";
-}
 } // namespace
 
 Initializer::Initializer(const Utils::ConfigurationManager& config,
@@ -42,8 +37,8 @@ Initializer::Initializer(const Utils::ConfigurationManager& config,
       halo_exchanger_(halo_exchanger) {
     initialize_grid();
 
-    const bool standard_test = is_standard_test(config);
-    if (!standard_test) {
+    const auto& init = config.initialization();
+    if (!init.typed && !init.rll && init.case_name == "none" && !init.prescribed_winds()) {
         if (!config.has_key("initial_conditions.format") ||
             !config.has_key("initial_conditions.source_file")) {
             throw std::runtime_error("[Initializer] Nonstandard cases require a text profile at "
@@ -170,7 +165,7 @@ Initializer::initialize_state() const {
             bc.apply_dirichlet_zero(previous);
         }
     }
-    else if (!is_rll_idealized(config_)) {
+    else if (!uses_rll_initialization(config_)) {
         // RLL idealized initial conditions already contain their analytic perturbations.
         initialize_perturbation();
     }
@@ -185,13 +180,13 @@ Initializer::initialize_state() const {
 void
 Initializer::initialize_background_state() const {
     if (is_rll_spatial_atmosphere(config_)) {
-        validate_rll_idealized(config_, GridSpecification::from_config(config_));
+        validate_rll_configuration(config_, GridSpecification::from_config(config_));
         pnetcdf_reader_->read_and_initialize(state_);
         initialize_spatial_reference();
         return;
     }
 
-    if (!is_rll_idealized(config_)) {
+    if (!uses_rll_initialization(config_)) {
         // Preserve the ordinary VVMex reader order exactly: first the vertical
         // profile, then the spatial NetCDF state when one is configured.
         if (reader_) {
@@ -293,8 +288,8 @@ void
 Initializer::initialize_case_terrain() const {
     // RLL mountain terrain is generated analytically here. Flat barotropic jet cases leave
     // topo untouched and are handled by the common initialize_topo() call.
-    if (is_rll_idealized(config_)) {
-        if (!is_rll_mountain(config_)) {
+    if (uses_rll_initialization(config_)) {
+        if (!uses_rll_channel(config_)) {
             return;
         }
 
@@ -329,6 +324,10 @@ Initializer::initialize_case_terrain() const {
         }
         Kokkos::deep_copy(state_.get_field<2>("f_2d").get_mutable_device_data(), f);
 
+        if (config_.initialization().flat) {
+            Kokkos::deep_copy(state_.get_field<2>("topo").get_mutable_device_data(), real(0.));
+            return;
+        }
         if (is_rll_spatial_terrain(config_)) {
             // Already read by the shared PnetcdfReader before mask construction.
             // Preserve exactly the original grid-index terrain; do not generate,
@@ -435,8 +434,7 @@ Initializer::initialize_case_terrain() const {
     // The only Cartesian terrain generated analytically by Initializer is the
     // existing Gaussian-mountain test. Other Cartesian cases use topo already
     // supplied by their readers.
-    const std::string test_mode =
-        config_.get_value<std::string>("simulation.idealized_test", "none");
+    const auto& test_mode = config_.initialization().case_name;
     if (test_mode != "gaussian_mountain") {
         return;
     }
@@ -659,7 +657,7 @@ Initializer::initialize_prognostic_state() const {
     if (is_rll_spatial_atmosphere(config_)) {
         initialize_spatial_wind();
     }
-    else if (is_rll_idealized(config_)) {
+    else if (uses_rll_initialization(config_)) {
         initialize_barotropic_jet();
     }
     else {
@@ -1396,7 +1394,7 @@ Initializer::assign_vars() const {
     Kokkos::parallel_for("assign_th",
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx}),
         KOKKOS_LAMBDA(int k, int j, int i) { th(k, j, i) = thbar(k); });
-    std::string test_mode = config_.get_value<std::string>("simulation.idealized_test", "none");
+    const auto& test_mode = config_.initialization().case_name;
     if (test_mode == "2dbubble") {
         Kokkos::parallel_for("assign_th",
             Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx}),
@@ -1497,9 +1495,9 @@ Initializer::initialize_perturbation() const {
     auto& v = state_.get_field<3>("v").get_mutable_device_data();
     auto& w = state_.get_field<3>("w").get_mutable_device_data();
 
-    std::string test_mode = config_.get_value<std::string>("simulation.idealized_test", "none");
-    if (test_mode == "advection_u" || test_mode == "advection_v" || test_mode == "advection_w" ||
-        test_mode == "stretching" || test_mode == "twisting") {
+    const auto& init = config_.initialization();
+    const auto& test_mode = init.prescribed_winds() ? init.dynamics_test : init.case_name;
+    if (init.prescribed_winds()) {
         // These fixtures prescribe physical vorticity directly.
         canonical_horizontal_vorticity_initialized_ = false;
         auto& rhobar = state_.get_field<1>("rhobar").get_mutable_device_data();
@@ -1568,20 +1566,29 @@ Initializer::initialize_perturbation() const {
         }
     }
     else if (test_mode == "2dbubble") {
+        const Real radius = init.typed
+            ? config_.get_value<Real>("initial_conditions.parameters.radius_m", real(1000.))
+            : real(1000.);
+        const Real anomaly = init.typed
+            ? config_.get_value<Real>("initial_conditions.parameters.temperature_anomaly_K", real(5.))
+            : real(5.);
+        if (!std::isfinite(radius) || radius <= 0 || !std::isfinite(anomaly)) {
+            throw std::invalid_argument("Invalid warm bubble radius or temperature anomaly.");
+        }
         Kokkos::parallel_for("init_perturbation",
             Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, ny, nx}),
             KOKKOS_LAMBDA(int k, int j, int i) {
                 const int global_i = global_start_i + i;
 
-                const Real s1 = Real((global_i + 1) - global_center_i) * dq1 / real(1000.);
+                const Real s1 = Real((global_i + 1) - global_center_i) * dq1 / radius;
                 VVM::Real radius_norm = Kokkos::sqrt(
                     cartesian
-                        ? (Kokkos::pow(((global_i + 1) - global_center_i) * dx() / real(1000.), 2) +
-                              Kokkos::pow((z_mid(k) - real(5000.)) / real(1000.), 2))
+                        ? (Kokkos::pow(((global_i + 1) - global_center_i) * dx() / radius, 2) +
+                              Kokkos::pow((z_mid(k) - real(5000.)) / radius, 2))
                         : (metric.a11(j, i) * s1 * s1 +
-                              Kokkos::pow((z_mid(k) - real(5000.)) / real(1000.), 2)));
+                              Kokkos::pow((z_mid(k) - real(5000.)) / radius, 2)));
                 if (radius_norm <= real(1.)) {
-                    th(k, j, i) += real(5.) * (Kokkos::cos(PI * real(0.5) * radius_norm));
+                    th(k, j, i) += anomaly * (Kokkos::cos(PI * real(0.5) * radius_norm));
                 }
             });
     }
