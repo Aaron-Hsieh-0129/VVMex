@@ -1,6 +1,10 @@
 #include "physics/land/LandProcess.hpp"
 #include <Kokkos_Array.hpp>
+#include <algorithm>
 #include <cmath>
+#include <iostream>
+#include <limits>
+#include <vector>
 
 #if defined(KOKKOS_ENABLE_CUDA)
 #include <cuda_runtime.h>
@@ -17,6 +21,62 @@
 namespace VVM {
 namespace Physics {
 
+namespace {
+// Only needed for legacy coastal inputs with STATSGO water on Noah land cells.
+void fill_water_soil(const Core::Grid& grid, Core::State& state) {
+    const auto& domain = grid.horizontal_specification();
+    const int nx = domain.nx, ny = domain.ny, h = grid.get_halo_cells();
+    const int x0 = grid.get_local_physical_start_x(), y0 = grid.get_local_physical_start_y();
+    const auto land = state.get_field<2>("sea_land_ice_mask").get_host_data();
+    auto& field = state.get_field<2>("soiltype");
+    auto soil = field.get_host_data();
+    std::vector<unsigned char> donors(size_t(nx) * ny, 0);
+    std::vector<int> missing;
+    for (int j = 0; j < grid.get_local_physical_points_y(); ++j) {
+        for (int i = 0; i < grid.get_local_physical_points_x(); ++i) {
+            if (land(j + h, i + h) != 1) continue;
+            const int index = (j + y0) * nx + i + x0;
+            if (soil(j + h, i + h) == 14) missing.push_back(index);
+            else donors[index] = static_cast<unsigned char>(soil(j + h, i + h));
+        }
+    }
+    // Freeze the donor map before filling, independent of MPI decomposition.
+    MPI_Allreduce(MPI_IN_PLACE, donors.data(), donors.size(), MPI_UNSIGNED_CHAR, MPI_MAX, grid.get_comm());
+    if (std::none_of(donors.begin(), donors.end(), [](auto n) { return n != 0; })) {
+        throw std::invalid_argument("No valid land soiltype available to replace water class 14");
+    }
+    const bool wrap_x = domain.topology.q1 == Core::HorizontalEdgeTopology::Periodic;
+    const bool wrap_y = domain.topology.q2 == Core::HorizontalEdgeTopology::Periodic;
+    for (int index : missing) {
+        const int x = index % nx, y = index / nx;
+        int best = 0;
+        long long distance = std::numeric_limits<long long>::max();
+        auto visit = [&](int dx, int dy) {
+            int i = x + dx, j = y + dy;
+            if (wrap_x) i = (i % nx + nx) % nx;
+            if (wrap_y) j = (j % ny + ny) % ny;
+            if (i < 0 || i >= nx || j < 0 || j >= ny) return;
+            const int donor = j * nx + i;
+            const auto d = 1LL * dx * dx + 1LL * dy * dy;
+            if (donors[donor] && (d < distance || (d == distance && donor < best))) {
+                distance = d;
+                best = donor;
+            }
+        };
+        for (int r = 1; 1LL * r * r <= distance; ++r) {
+            for (int k = -r; k <= r; ++k) {
+                visit(k, -r);
+                visit(k, r);
+                visit(-r, k);
+                visit(r, k);
+            }
+        }
+        soil(y - y0 + h, x - x0 + h) = donors[best];
+    }
+    Kokkos::deep_copy(field.get_mutable_device_data(), soil);
+}
+} // namespace
+
 LandProcess::LandProcess(const Utils::ConfigurationManager& config, 
                          const Core::Grid& grid, 
                          const Core::Parameters& params, 
@@ -30,7 +90,6 @@ LandProcess::LandProcess(const Utils::ConfigurationManager& config,
     m_halo_x = grid_.get_halo_cells(); 
     m_halo_y = grid_.get_halo_cells();
     m_nsoil = 4;
-
     m_islimsk = view_2d_int_ll("lsm_islimsk", m_nx, m_ny);
     m_vegtype = view_2d_int_ll("lsm_vegtype", m_nx, m_ny);
     m_soiltype = view_2d_int_ll("lsm_soiltype", m_nx, m_ny);
@@ -42,6 +101,8 @@ LandProcess::LandProcess(const Utils::ConfigurationManager& config,
     m_v1 = view_2d_ll("lsm_v1", m_nx, m_ny);
     m_ps = view_2d_ll("lsm_ps", m_nx, m_ny); // Surface pressure
     m_prsl1 = view_2d_ll("lsm_prsl1", m_nx, m_ny); // Pressure at first layer of atmosphere
+    m_frozen_fraction = view_2d_ll("lsm_frozen_fraction", m_nx, m_ny);
+    m_qsurf = view_2d_ll("lsm_qsurf", m_nx, m_ny);
     m_prcp = view_2d_ll("lsm_prcp", m_nx, m_ny);
     m_swdn = view_2d_ll("lsm_swdn", m_nx, m_ny);
     m_swnet = view_2d_ll("lsm_swnet", m_nx, m_ny);
@@ -113,6 +174,13 @@ LandProcess::LandProcess(const Utils::ConfigurationManager& config,
     if (!state.has_field("swup_sfc")) state.add_field<2>("swup_sfc", {ny, nx}, Core::FieldMetadata{Core::GridStaggering::Surface, "W m-2", "surface upward shortwave radiative flux"});
     if (!state.has_field("lwdn_sfc")) state.add_field<2>("lwdn_sfc", {ny, nx}, Core::FieldMetadata{Core::GridStaggering::Surface, "W m-2", "surface downward longwave radiative flux"});
 
+    const auto add = [&](const char* name, const char* unit, const char* description, Real value = 0) {
+        state.add_field<2>(name, {ny, nx}, {Core::GridStaggering::Surface, unit, description});
+        Kokkos::deep_copy(state.get_field<2>(name).get_mutable_device_data(), value);
+    };
+    add("noah_qsurf", "kg kg-1", "Previous Noah surface specific humidity", real(-1));
+    add("noah_rain_mass", "kg m-2", "Liquid precipitation since the last Noah update");
+    add("noah_snow_mass", "kg m-2", "Solid precipitation since the last Noah update");
     m_use_tco_ocean = (ocean_scheme == "tco_ocean") ? 1 : 0; // false/true: 0/1 
 }
 
@@ -126,6 +194,7 @@ void LandProcess::load_land_state() {
     const auto& th_v = th_ref_.get(state_, "th").get_device_data();
     const auto& pibar_v = pibar_ref_.get(state_, "pibar").get_device_data();
     const auto& topo_v = topo_ref_.get(state_, "topo").get_device_data();
+    const auto canopy = canopy_ref_.get(state_, "canopy").get_device_data();
     const auto snow_depth = snwdph_ref_.get(state_, "snwdph").get_device_data();
     const auto snow_water = sneqv_ref_.get(state_, "sneqv").get_device_data();
     const auto& Tg = Tg_ref_.get(state_, "Tg").get_device_data();
@@ -161,7 +230,7 @@ void LandProcess::load_land_state() {
             m_zorl(i, j) = 0.1;
             m_cmx(i, j) = 0.;
             m_chx(i, j) = 0.;
-            m_canopy(i, j) = 0.0;
+            m_canopy(i, j) = canopy(vj, vi);
             m_snwdph(i, j) = snow_depth(vj, vi);
             m_sneqv(i, j) = snow_water(vj, vi);
 
@@ -193,6 +262,13 @@ void LandProcess::load_land_state() {
 }
 
 void LandProcess::prepare_static_data() {
+    const auto slope_classes =
+        config_.get_value<std::string>("physics.surface_process.slope_classification", "zobler");
+    if (slope_classes != "zobler" && slope_classes != "percent_bins") {
+        throw std::invalid_argument("slope_classification must be zobler or percent_bins");
+    }
+    const bool percent_bins = slope_classes == "percent_bins";
+    constexpr Kokkos::Array<int, 9> percent_to_zobler{1, 2, 2, 3, 3, 3, 3, 3, 3};
     auto& topo_v = topo_ref_.get(state_, "topo").get_device_data();
     auto& pbar_v = pbar_ref_.get(state_, "pbar").get_device_data();
     auto& pbar_up_v = pbar_up_ref_.get(state_, "pbar_up").get_device_data();
@@ -220,9 +296,10 @@ void LandProcess::prepare_static_data() {
     const auto chx = chx_ref_.get(state_, "chx").get_device_data();
     const auto emissivity = sfemis_ref_.get(state_, "sfemis").get_device_data();
 
-    Kokkos::parallel_for("PrepareLandStaticData", 
+    int invalid = 0, missing_soil = 0;
+    Kokkos::parallel_reduce("PrepareLandStaticData",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {m_nx, m_ny}),
-        KOKKOS_CLASS_LAMBDA(const int i, const int j) {
+        KOKKOS_CLASS_LAMBDA(const int i, const int j, int& errors, int& missing) {
             const int vi = i + m_halo_x;
             const int vj = j + m_halo_y;
 
@@ -244,33 +321,62 @@ void LandProcess::prepare_static_data() {
 
             // sea/land/ice, 0/1/2
             m_islimsk(i, j) = sea_land_ice_mask(vj, vi);
-            m_vegtype(i, j) = vegtype(vj, vi); // vegetation type 20 types
-            m_soiltype(i, j) = soiltype(vj, vi); // soil type 19 types
-            m_slopetype(i, j) = slopetype(vj, vi); // slope 9 types
+            if (m_islimsk(i, j) == 1) {
+                const auto slope = slopetype(vj, vi);
+                const auto veg = vegtype(vj, vi);
+                const auto soil = soiltype(vj, vi);
+                if (!(slope >= 1 && slope <= 9 && slope == int(slope) &&
+                      veg >= 1 && veg <= 20 && veg == int(veg) && veg != 17 &&
+                      soil >= 1 && soil <= 19 && soil == int(soil))) {
+                    ++errors;
+                    return;
+                }
+                if (soil == 14) ++missing;
+                m_vegtype(i, j) = int(veg);
+                m_soiltype(i, j) = int(soil);
+                m_slopetype(i, j) = percent_bins ? percent_to_zobler[int(slope) - 1] : int(slope);
+            }
             m_zorl(i, j) = resume ? roughness(vj, vi) : real(0.1);
             m_cmx(i, j) = resume ? cmx(vj, vi) : real(0.);
             m_chx(i, j) = resume ? chx(vj, vi) : real(0.);
             if (resume) m_canopy(i, j) = canopy(vj, vi);
+        }, invalid, missing_soil);
+    int counts[] = {invalid, missing_soil};
+    MPI_Allreduce(MPI_IN_PLACE, counts, 2, MPI_INT, MPI_SUM, grid_.get_comm());
+    if (counts[0]) {
+        throw std::invalid_argument("Noah land requires integer slopetype 1..9, soiltype 1..19 "
+                                    "and vegtype 1..20 excluding water (17)");
+    }
+    if (counts[1]) {
+        if (grid_.get_mpi_rank() == 0) {
+            std::cout << "Noah: replacing soiltype 14 at " << counts[1]
+                      << " land cells with the nearest land soil class.\n";
         }
-    );
+        fill_water_soil(grid_, state_);
+        Kokkos::parallel_for("UpdateLandSoil",
+            Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {m_nx, m_ny}),
+            KOKKOS_CLASS_LAMBDA(int i, int j) {
+                if (m_soiltype(i, j) == 14) m_soiltype(i, j) = soiltype(j + m_halo_y, i + m_halo_x);
+            });
+    }
 }
 
-void LandProcess::accumulate_precipitation(Real dt, Real interval) {
-    if (!m_interval_precip.data()) {
-        m_interval_precip = view_2d_ll("land_interval_precip", m_nx, m_ny);
-    }
+void LandProcess::accumulate_precipitation(Real dt) {
     const auto rain = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_device_data();
-    const auto ice = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
-    const auto weight = dt / interval;
+    const auto snow = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
+    const auto liquid = state_.get_field<2>("noah_rain_mass").get_mutable_device_data();
+    const auto solid = state_.get_field<2>("noah_snow_mass").get_mutable_device_data();
     Kokkos::parallel_for("LandPrecipitation",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {m_nx, m_ny}),
         KOKKOS_CLASS_LAMBDA(int i, int j) {
             const int x = i + m_halo_x, y = j + m_halo_y;
-            m_interval_precip(i,j) += (rain(y,x) + ice(y,x)) * weight;
+            liquid(y,x) += rain(y,x) * dt;
+            solid(y,x) += snow(y,x) * dt;
         });
+    accumulated_ = true;
 }
 
-void LandProcess::preprocessing_and_packing() {
+void LandProcess::preprocessing_and_packing(Real dt) {
     auto& u_v  = u_ref_.get(state_, "u").get_device_data();
     auto& v_v  = v_ref_.get(state_, "v").get_device_data();
     auto& qv_v = qv_ref_.get(state_, "qv").get_device_data();
@@ -283,9 +389,12 @@ void LandProcess::preprocessing_and_packing() {
     auto& pibar_v = pibar_ref_.get(state_, "pibar").get_device_data();
     auto& topo_v = topo_ref_.get(state_, "topo").get_device_data();
     
-    auto& canopy_v = canopy_ref_.get(state_, "canopy").get_device_data();
-    auto& precip_liq_surf_2d = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_mutable_device_data();
-    auto& precip_ice_surf_2d = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_mutable_device_data();
+    const auto qsurf = state_.get_field<2>("noah_qsurf").get_device_data();
+    const auto rain = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_device_data();
+    const auto snow = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
+    const auto liquid = state_.get_field<2>("noah_rain_mass").get_mutable_device_data();
+    const auto solid = state_.get_field<2>("noah_snow_mass").get_mutable_device_data();
+    const bool integrated = accumulated_;
 
     Kokkos::parallel_for("PackToLand", 
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {m_nx, m_ny}),
@@ -306,31 +415,18 @@ void LandProcess::preprocessing_and_packing() {
             m_swdn(i,j) = swdn_sfc_v(vj, vi);
             m_swnet(i,j) = swdn_sfc_v(vj, vi) - swup_sfc_v(vj, vi);
             m_lwdn(i,j) = lwdn_sfc_v(vj, vi);
-            if (m_interval_precip.data()) {
-                m_prcp(i,j) = m_interval_precip(i,j);
-                m_interval_precip(i,j) = 0;
-            } else {
-                m_prcp(i,j) = precip_liq_surf_2d(vj, vi) + precip_ice_surf_2d(vj, vi);
-            }
-
-            /*
-            m_t1(i, j) = 299.644;
-            m_u1(i, j) = 3.;
-            m_v1(i, j) = 0.;
-            // m_u1(i, j) = u_v(hxp, vj, vi);
-            // m_v1(i, j) = v_v(hxp, vj, vi);
-            m_q1(i, j) = 0.0161989;
-
-            m_swdn(i,j) = 936.75;
-            m_swnet(i,j) = 0.;
-            m_lwdn(i,j) = 410.554;
-            m_prcp(i,j) = 0.;
-            */
+            m_qsurf(i,j) = m_islimsk(i,j) == 1 && qsurf(vj,vi) >= 0 ? qsurf(vj,vi) : m_q1(i,j);
+            const Real r = integrated ? liquid(vj,vi) / dt : rain(vj,vi);
+            const Real s = integrated ? solid(vj,vi) / dt : snow(vj,vi);
+            m_prcp(i,j) = r + s;
+            m_frozen_fraction(i,j) = r + s > 0 ? s / (r + s) : real(0);
+            if (integrated) liquid(vj,vi) = solid(vj,vi) = 0;
         }
     );
 }
 
 void LandProcess::postprocessing_and_unpacking(bool fluxes_only) {
+    const auto qsurf = state_.get_field<2>("noah_qsurf").get_mutable_device_data();
     auto& hfx_v    = hfx_ref_.get(state_, "hfx").get_mutable_device_data();
     auto& le_v     = le_ref_.get(state_, "le").get_mutable_device_data();
     auto& gfx_v     = gfx_ref_.get(state_, "gfx").get_mutable_device_data();
@@ -371,6 +467,7 @@ void LandProcess::postprocessing_and_unpacking(bool fluxes_only) {
 
             cmx(vj, vi) = m_cmx(i, j);
             chx(vj, vi) = m_chx(i, j);
+            if (m_islimsk(i,j) == 1) qsurf(vj,vi) = Kokkos::clamp(m_qsurf(i,j), real(0), real(1));
             if (fluxes_only) return;
 
             Tg(vj, vi) = m_tskin(i, j);
@@ -400,7 +497,8 @@ void LandProcess::postprocessing_and_unpacking(bool fluxes_only) {
 
 
 void LandProcess::run(VVM::Real dt, bool fluxes_only) {
-    preprocessing_and_packing();
+    preprocessing_and_packing(dt);
+    accumulated_ = false;
 
     Kokkos::fence();
 
@@ -422,7 +520,7 @@ void LandProcess::run(VVM::Real dt, bool fluxes_only) {
         m_stc.data(), m_smc.data(), m_slc.data(), m_tskin.data(), 
         m_canopy.data(), m_snwdph.data(), m_sneqv.data(),
         m_hflux.data(), m_qflux.data(), m_evap.data(), m_gfx.data(), m_zorl.data(), m_cmx.data(), m_chx.data(),
-        m_lai.data(), true);
+        m_lai.data(), true, m_frozen_fraction.data(), m_qsurf.data());
 
     postprocessing_and_unpacking(fluxes_only);
     if (fluxes_only) {
@@ -433,7 +531,7 @@ void LandProcess::run(VVM::Real dt, bool fluxes_only) {
 
 void LandProcess::finalize() {
     unregister_openacc();
-    m_interval_precip = {};
+    m_frozen_fraction = {}; m_qsurf = {};
     m_islimsk = {}; m_vegtype = {}; m_soiltype = {}; m_slopetype = {};
     m_zorl = {}; m_cmx = {}; m_chx = {}; m_t1 = {}; m_q1 = {}; m_u1 = {}; m_v1 = {};
     m_ps = {}; m_prsl1 = {}; m_prcp = {}; m_swdn = {}; m_lwdn = {}; m_swnet = {};
@@ -443,6 +541,7 @@ void LandProcess::finalize() {
 }
 
 void LandProcess::register_openacc() {
+    MAP_KOKKOS_DEVICE(m_frozen_fraction); MAP_KOKKOS_DEVICE(m_qsurf);
     MAP_KOKKOS_DEVICE(m_islimsk); MAP_KOKKOS_DEVICE(m_vegtype); 
     MAP_KOKKOS_DEVICE(m_soiltype); MAP_KOKKOS_DEVICE(m_slopetype); MAP_KOKKOS_DEVICE(m_zorl); MAP_KOKKOS_DEVICE(m_cmx); MAP_KOKKOS_DEVICE(m_chx);
     MAP_KOKKOS_DEVICE(m_t1); MAP_KOKKOS_DEVICE(m_q1); 
@@ -456,6 +555,7 @@ void LandProcess::register_openacc() {
 }
 
 void LandProcess::unregister_openacc() {
+    UNMAP_KOKKOS_DEVICE(m_frozen_fraction); UNMAP_KOKKOS_DEVICE(m_qsurf);
     UNMAP_KOKKOS_DEVICE(m_islimsk); UNMAP_KOKKOS_DEVICE(m_vegtype); 
     UNMAP_KOKKOS_DEVICE(m_soiltype); UNMAP_KOKKOS_DEVICE(m_slopetype); UNMAP_KOKKOS_DEVICE(m_zorl); UNMAP_KOKKOS_DEVICE(m_cmx); UNMAP_KOKKOS_DEVICE(m_chx);
     UNMAP_KOKKOS_DEVICE(m_t1); UNMAP_KOKKOS_DEVICE(m_q1); 

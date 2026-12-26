@@ -261,6 +261,25 @@ def main():
                 else:
                     # The first post-restart atmospheric step uses first-order time integration.
                     np.testing.assert_allclose(a, b, rtol=1.e-7, atol=1.e-6, err_msg=name)
+    controller = config["simulation"].pop("variable_dt")
+    fixed = run("fixed_noah", ["nc", "ni"], 4)
+    partial = run("fixed_partial", ["nc", "ni"], 4, fixed[2])
+    totals = {k: 0. for k in ("liq", "ice")}
+    for t in range(1, 5):
+        with h5py.File(fixed[t]) as f:
+            b = f["Step0"]
+            if t < 4:
+                np.testing.assert_array_equal(b["st1"][:], 298.)
+            else:
+                assert np.any(b["st1"][:] != 298.)
+            for phase, name in [("liq", "noah_rain_mass"), ("ice", "noah_snow_mass")]:
+                totals[phase] += b[f"precip_{phase}_surf_mass"][:]
+                np.testing.assert_allclose(b[name][:], totals[phase] if t < 4 else 0.,
+                                           rtol=1.e-10, atol=1.e-15)
+    with h5py.File(partial[0]) as r, h5py.File(fixed[2]) as full:
+        for name in ("noah_qsurf", "noah_rain_mass", "noah_snow_mass"):
+            np.testing.assert_array_equal(r["Step0"][name][:], full["Step0"][name][:])
+    config["simulation"]["variable_dt"] = controller
     # Both controllers choose two half steps here. Noah must see the same rain.
     del config["simulation"]["variable_dt"]["max_step_increase_pct"]
     halved = run("noah_halved", ["nc", "ni"], 4)
@@ -269,6 +288,22 @@ def main():
         for name in ("st1", "cmx", "VEN2D"):
             np.testing.assert_allclose(binary["Step0"][name][:], gradual["Step0"][name][:],
                                        rtol=1.e-7, atol=1.e-9, err_msg=name)
+    # Uniform soil columns isolate Noah bottom drainage on the first soil update.
+    # Zobler classes 9 and 3 give the zero and unit drainage endpoints.
+    with netcdf_file(work / "input.nc", "a") as source:
+        source.variables["slopetype"][:] = np.arange(NX) % 9 + 1
+    native = run("noah_zobler", ["nc", "ni"], 4)
+    config["physics"]["surface_process"]["slope_classification"] = "percent_bins"
+    binned = run("noah_percent_bins", ["nc", "ni"], 4)
+    del config["physics"]["surface_process"]["slope_classification"]
+    with h5py.File(native[4]) as a, h5py.File(binned[4]) as b:
+        sm = a["Step0/sm4"][:, :9].mean(axis=0)
+        drainage = sm[8] - sm[2]
+        assert drainage > 0
+        np.testing.assert_allclose((sm[8] - sm) / drainage,
+                                   [.1, .6, 1., .35, .55, .8, .63, 0., 0.], atol=1.e-5)
+        np.testing.assert_allclose(b["Step0/sm4"][:, :9].mean(axis=0),
+                                   sm[[0, 1, 1, 2, 2, 2, 2, 2, 2]], rtol=0., atol=1.e-11)
     print(f"PASS RLL spatial P3 initialization, restart and sponge selection, ranks={args.ranks}")
 
 

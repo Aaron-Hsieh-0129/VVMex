@@ -489,7 +489,7 @@ Model::run_step(VVM::Real dt) {
     if (enable_surface_process_) {
         const bool is_compute_step =
             physics_tick && Utils::is_process_step(current_step, surface_process_steps_);
-        const bool integrate_rain = land_ && p3_ && state_.has_field("cfl_dt_ratio");
+        const bool integrate_rain = land_ && p3_;
         if (is_compute_step) {
             if (land_ && (!integrate_rain || current_time == 0)) {
                 VVM::Utils::Timer timer("land");
@@ -517,8 +517,11 @@ Model::run_step(VVM::Real dt) {
         // The completed rain integral drives Noah for the next set of fluxes.
         if (integrate_rain) {
             VVM::Utils::Timer timer("land");
-            land_->accumulate_precipitation(dt, surface_process_s_);
-            if (std::fmod(current_time + dt, surface_process_s_) == 0) {
+            land_->accumulate_precipitation(dt);
+            const bool completed = state_.has_field("cfl_dt_ratio")
+                ? std::fmod(current_time + dt, surface_process_s_) == 0
+                : Utils::is_process_step(current_step + 1, surface_process_steps_);
+            if (completed) {
                 land_->run(surface_process_s_);
             }
         }

@@ -623,6 +623,9 @@ end subroutine check_boundary
 !            smcref, smcdry, f1, quartz, fxexp, rtdis, nroot,              !
 !            z0, czil, xlai, csoil )                                       !
 
+         ! Aaron - canopy resistance divides by LAI when the vegetation fraction is positive.
+         if (xlai(i, jj) <= 0.0) shdfac(i, jj) = 0.0
+
 !  --- ...  initialize precipitation logicals.
 
          snowng = .false.
@@ -1564,7 +1567,9 @@ end subroutine check_boundary
    !       pcpdrp is units of kg/m**2/s or mm/s, zsoil is negative depth in m             !%do
                                                                                           !%do
    !     if ( pcpdrp .gt. 0.0 ) then                                                      !%do
-               if ((pcpdrp*dt) > (0.001*1000.0*(-zsoil(1))*smcmax(i, jj))) then           !%do
+               ! if ((pcpdrp*dt) > (0.001*1000.0*(-zsoil(1))*smcmax(i, jj))) then           !%do
+               ! Aaron - PCPDRP is already in m/s, so both depths are in metres.
+               if ((pcpdrp*dt) > (0.001*(-zsoil(1))*smcmax(i, jj))) then           !%do
                                                                                           !%do
    !  --- ...  frozen ground version:                                                     !%do
    !           smc states replaced by sh2o states in srt subr.  sh2o & sice states        !%do
@@ -3039,7 +3044,9 @@ end subroutine check_boundary
    !       pcpdrp is units of kg/m**2/s or mm/s, zsoil is negative depth in m             !%do
                                                                                           !%do
    !     if ( pcpdrp .gt. 0.0 ) then                                                      !%do
-               if ((pcpdrp*dt) > (0.001*1000.0*(-zsoil(1))*smcmax(i, jj))) then           !%do
+               ! if ((pcpdrp*dt) > (0.001*1000.0*(-zsoil(1))*smcmax(i, jj))) then           !%do
+               ! Aaron - PCPDRP is already in m/s, so both depths are in metres.
+               if ((pcpdrp*dt) > (0.001*(-zsoil(1))*smcmax(i, jj))) then           !%do
                                                                                           !%do
    !  --- ...  frozen ground version:                                                     !%do
    !           smc states replaced by sh2o states in srt subr.  sh2o & sice states        !%do
@@ -6226,7 +6233,9 @@ end subroutine check_boundary
    !       pcpdrp is units of kg/m**2/s or mm/s, zsoil is negative depth in m             !%io
                                                                                           !%io
    !     if ( pcpdrp .gt. 0.0 ) then                                                      !%io
-               if ((pcpdrp*dt) > (0.001*1000.0*(-zsoil(1))*smcmax(i, jj))) then           !%io
+               ! if ((pcpdrp*dt) > (0.001*1000.0*(-zsoil(1))*smcmax(i, jj))) then           !%io
+               ! Aaron - PCPDRP is already in m/s, so both depths are in metres.
+               if ((pcpdrp*dt) > (0.001*(-zsoil(1))*smcmax(i, jj))) then           !%io
                                                                                           !%io
    !  --- ...  frozen ground version:                                                     !%io
    !           smc states replaced by sh2o states in srt subr.  sh2o & sice states        !%io

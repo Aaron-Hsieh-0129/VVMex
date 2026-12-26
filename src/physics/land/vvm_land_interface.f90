@@ -2,7 +2,7 @@ module vvm_land_interface
     use iso_c_binding, only: c_double, c_float, c_int, c_bool
     use index, only: jlistnum
     use param, only: my_max
-    use namelist_soilveg, only: z0_data, ems1_data, ems2_data
+    use namelist_soilveg, only: z0min_data, z0max_data, ems1_data, ems2_data, czil_data, bare, snupx, salp_data
     implicit none
 
 #ifdef VVM_USE_DOUBLE_PRECISION
@@ -31,7 +31,7 @@ contains
         t1, q1, u1, v1, ps, prsl1, prcp, swdn, lwdn, swnet, hgt, prslki_in, &
         stc, smc, slc, tskin, canopy, snwdph, sneqv, &
         hflux, qflux, evap, gfx, zorl, cmx, chx, & 
-        lai, rdlai2d) bind(c, name="run_vvm_land_wrapper")
+        lai, rdlai2d, frozen_fraction, qsurf) bind(c, name="run_vvm_land_wrapper")
         
         integer(c_int), value :: use_tco_ocean
         integer(c_int), value :: nx, ny, nsoil
@@ -55,7 +55,8 @@ contains
         real(c_vvm_real), intent(inout) :: lai(nx, ny)
         logical(c_bool), value          :: rdlai2d
 
-        real(c_vvm_real) :: czil(nx,ny)
+        real(c_vvm_real) :: czil(nx,ny), green, fraction
+        integer :: veg
         integer(c_int) :: isurban, iz0tlnd
 
         real(8), parameter :: g = 9.806_c_vvm_real
@@ -70,21 +71,22 @@ contains
         
         real(c_vvm_real) :: psi(nx,ny), prslki(nx,ny)
         real(c_vvm_real) :: tg(nx,ny), z0rl(nx,ny), z0base(nx,ny), cd(nx,ny), cdq(nx,ny), rb(nx,ny)
-        real(c_vvm_real) :: stress(nx,ny), fm(nx,ny), fh(nx,ny), ustar(nx,ny), sfcw(nx,ny)
-        real(c_vvm_real) :: ddvel(nx,ny), fm10(nx,ny), fh2(nx,ny), fh10(nx,ny)
+        real(c_vvm_real) :: stress(nx,ny), ustar(nx,ny), sfcw(nx,ny)
+        real(c_vvm_real) :: ddvel(nx,ny)
         real(c_vvm_real) :: tsurf(nx,ny)
         logical        :: flag_iter(nx,ny), flag_guess(nx,ny)
         
-        real(c_vvm_real) :: qsurf(nx,ny), ep1d(nx,ny)
+        real(c_vvm_real), intent(inout) :: qsurf(nx,ny)
+        real(c_vvm_real), intent(in) :: frozen_fraction(nx,ny)
+        real(c_vvm_real) :: ep1d(nx,ny), cover, ratio, exposed
         real(c_vvm_real) :: lwdn_eff(nx,ny), swnet_eff(nx,ny)
         real(c_vvm_real) :: tgclim(nx,ny)
         real(c_vvm_real) :: snoalb(nx,ny), albedo2(nx,ny)
         real(c_vvm_real) :: tprcp(nx,ny), srflag(nx,ny), sncover(nx,ny)
         real(c_vvm_real) :: drain(nx,ny), runof(nx,ny)
-        real(c_vvm_real) :: zice(nx,ny), cice(nx,ny), xtice(nx,ny), snomt(nx,ny)
+        real(c_vvm_real) :: zice(nx,ny), cice(nx,ny), xtice(nx,ny)
+        real(c_vvm_real) :: snomt(nx,ny)
         
-        real(c_vvm_real) :: u10(nx,ny), v10(nx,ny), t2(nx,ny), q2(nx,ny)
-        real(c_vvm_real) :: rh2(nx,ny), rh10(nx,ny)
         real(c_vvm_real) :: ro2(nx,ny)
         
         jlistnum = ny
@@ -111,16 +113,17 @@ contains
         !$acc enter data copyin(c1xpvs, c2xpvs, tbpvs, myim)
 
         !$acc data present(islimsk, vegtype, soiltyp, slopetyp, &
-        !$acc              sigmaf, sfemis, alb, shdmin, shdmax, &
+        !$acc              sigmaf, sfemis, alb, shdmin, shdmax, lai, &
         !$acc              t1, q1, u1, v1, ps, prsl1, prcp, swdn, lwdn, swnet, hgt, &
-        !$acc              stc, smc, slc, tskin, canopy, snwdph, sneqv, hflux, qflux, evap, gfx, zorl, cmx, chx) &
+        !$acc              stc, smc, slc, tskin, canopy, snwdph, sneqv, hflux, qflux, evap, gfx, zorl, cmx, chx, &
+        !$acc              frozen_fraction, qsurf) &
         !$acc      create(psi, prslki, tg, z0rl, z0base, cd, cdq, rb, stress, &
-        !$acc             fm, fh, ustar, sfcw, ddvel, fm10, fh2, fh10, &
-        !$acc             tsurf, flag_iter, flag_guess, qsurf, &
+        !$acc             ustar, sfcw, ddvel, &
+        !$acc             tsurf, flag_iter, flag_guess, &
         !$acc             lwdn_eff, swnet_eff, &
         !$acc             ep1d, tgclim, snoalb, albedo2, &
         !$acc             tprcp, srflag, sncover, drain, runof, zice, cice, xtice, snomt, &
-        !$acc             u10, v10, t2, q2, rh2, rh10, ro2, czil)
+        !$acc             ro2, czil)
 
         ncld = 1
         async_id = 1
@@ -128,7 +131,7 @@ contains
         redrag = .false.
         mom4ice = .false.
         
-        !$acc parallel loop collapse(2) async(async_id)
+        !$acc parallel loop collapse(2) private(green, fraction, veg, cover, ratio, exposed) async(async_id)
         do j = 1, ny
             do i = 1, nx
                 psi(i,j) = ps(i,j)
@@ -140,21 +143,33 @@ contains
                 flag_guess(i,j) = .false.
                 
                 tgclim(i,j) = 285.0_c_vvm_real 
-                snoalb(i,j) = 0.60_c_vvm_real
+                snoalb(i,j) = 0.75_c_vvm_real
                 albedo2(i,j) = 0.0_c_vvm_real
 
                 if (islimsk(i,j) == 1) then
-                    ! Land:
-                    ! Initialize persistent zorl only once.
-                    ! After the first call, keep using the saved model value.
-                    if (zorl(i,j) <= 0.0_c_vvm_real) then
-                        zorl(i,j) = z0_data(vegtype(i,j))
+                    ! Aaron - VVM Noah SFLX uses the seasonal range of green vegetation.
+                    veg = vegtype(i,j)
+                    green = sigmaf(i,j)
+                    if (veg == isurban) green = 0.05_c_vvm_real
+                    if (veg == bare .or. veg == 15 .or. lai(i,j) <= 0) green = 0
+                    fraction = 0
+                    if (green > 0 .and. green >= shdmax(i,j)) then
+                        fraction = 1
+                    else if (green > shdmin(i,j) .and. shdmax(i,j) > shdmin(i,j)) then
+                        fraction = (green - shdmin(i,j)) / (shdmax(i,j) - shdmin(i,j))
                     end if
-
-                    z0base(i,j) = z0_data(vegtype(i,j))
-                    z0rl(i,j) = z0base(i,j) ! they are the same if there is no snow and z0 is set to be z0max
-
+                    z0base(i,j) = z0min_data(veg) + fraction * (z0max_data(veg) - z0min_data(veg))
+                    ! Aaron - use the existing snowpack for drag before computing the exchange coefficients.
+                    z0rl(i,j) = z0base(i,j)
+                    if (sneqv(i,j) > 0 .and. snwdph(i,j) > 0) then
+                        ratio = min(1.0_c_vvm_real, 0.001_c_vvm_real*sneqv(i,j)/snupx(veg))
+                        cover = 1 - exp(-salp_data*ratio) + ratio*exp(-salp_data)
+                        exposed = max(0.001_c_vvm_real, z0base(i,j) - 0.001_c_vvm_real*snwdph(i,j)/7)
+                        z0rl(i,j) = z0base(i,j) + cover*(exposed - z0base(i,j))
+                    end if
+                    sfemis(i,j) = ems2_data(veg) + fraction * (ems1_data(veg) - ems2_data(veg))
                 else
+                    sfemis(i,j) = 0.98_c_vvm_real
                     ! Ocean or non-land:
                     ! For WRF land-comparison tests this may not matter.
                     ! Use existing zorl if valid; otherwise initialize to smooth-ocean floor.
@@ -168,17 +183,15 @@ contains
                 
                 tprcp(i,j) = prcp(i,j) * dt / 1000.0_c_vvm_real  !  mm/s times dt to m
                 
-                ! srflag (rain or snow)
-                if (t1(i,j) <= 273.15_c_vvm_real) then
-                    srflag(i,j) = 1.0_c_vvm_real
-                else
-                    srflag(i,j) = 0.0_c_vvm_real
-                end if
-                
+                srflag(i,j) = frozen_fraction(i,j)
+                if (islimsk(i,j) == 2) srflag(i,j) = merge(1.0_c_vvm_real, 0.0_c_vvm_real, t1(i,j) <= 273.15_c_vvm_real)
+                zice(i,j) = 0.0_c_vvm_real
+                cice(i,j) = 0.0_c_vvm_real
+                xtice(i,j) = 0.0_c_vvm_real
+
                 tsurf(i,j) = tskin(i,j)
                 tg(i,j) = tskin(i,j)
                 ddvel(i,j) = 0.0_c_vvm_real
-                qsurf(i,j) = 0.0_c_vvm_real
                 drain(i,j) = 0.0_c_vvm_real
                 runof(i,j) = 0.0_c_vvm_real
                 ep1d(i,j) = 0.0_c_vvm_real
@@ -186,31 +199,21 @@ contains
                 qflux(i,j) = 0.0_c_vvm_real
                 sncover(i,j) = 0.0_c_vvm_real
                 snomt(i,j) = 0.0_c_vvm_real
-                zice(i,j) = 0.0_c_vvm_real
-                cice(i,j) = 0.0_c_vvm_real
-                xtice(i,j) = 0.0_c_vvm_real
 
-
-                if (islimsk(i,j) == 1) then
-                    sfemis(i,j) = ems2_data(vegtype(i,j)) + sigmaf(i,j) * &
-                                  (ems1_data(vegtype(i,j)) - ems2_data(vegtype(i,j)))
-                else
-                    sfemis(i,j) = 0.98D0
-                end if
 
                 lwdn_eff(i,j) = lwdn(i,j) * sfemis(i,j)
                 swnet_eff(i,j) = swdn(i,j) * (1.0_c_vvm_real - alb(i,j))
 
                 sfcw(i,j) = sqrt(u1(i,j)*u1(i,j) + v1(i,j)*v1(i,j))
 
-                czil(i,j) = 0.1_c_vvm_real ! Aaron - this is given in VVM but might need to store previous value in the future. 
+                czil(i,j) = czil_data
                 cd(i,j)  = cmx(i,j)
                 cdq(i,j) = chx(i,j)
             end do
         end do
         
         call sfc_diff_gpu(myim, nx, 1, ncld, &
-             hgt, hgt, z0rl, z0base, psi, tsurf, t1, q1, q1, sfcw, &
+             hgt, hgt, z0rl, z0base, psi, tsurf, t1, qsurf, q1, sfcw, &
              czil, vegtype, isurban, iz0tlnd, flag_iter, &
              cd, cdq, rb, stress, ustar, async_id)
 
@@ -227,7 +230,7 @@ contains
              shdmin, shdmax, snoalb, alb, flag_iter, flag_guess, isot, ivegsrc, sneqv, &
              snwdph, tg, tprcp, srflag, smc, stc, slc, &
              canopy, tsurf, z0rl, sncover, qsurf, gfx, drain, qflux, &
-             hflux, ep1d, runof, albedo2, 1, 1, 1, lai, rdlai2d, async_id)
+             hflux, ep1d, runof, albedo2, 1, 1, 1, lai, rdlai2d, async_id, evap)
 
         call sfc_sice_gpu(myim, nx, nsoil, 1, ncld, psi, u1, v1, t1, q1, dt, sfemis, lwdn_eff, &
              swdn, swnet_eff, srflag, cd, cdq, prsl1, prslki, islimsk, ddvel, &
@@ -236,10 +239,6 @@ contains
              qflux, hflux, async_id)
 
         
-        call sfc_diag_gpu(myim, nx, 1, ncld, psi, u1, v1, t1, q1, tg, &
-                          qsurf, u10, v10, t2, q2, prslki, qflux, fm, fh, fm10, fh2, fh10, &
-                          rh2, rh10, async_id)
-
         !$acc parallel loop collapse(2) async(async_id)
         do j = 1, ny
             do i = 1, nx
@@ -249,7 +248,8 @@ contains
                     evap(i,j)  = 0.0_c_vvm_real
                 else
                     hflux(i,j) = hflux(i,j) * ro2(i,j) / ((ps(i,j) / 100000.0_c_vvm_real)**(r/cp))
-                    evap(i,j)  = qflux(i,j) * ro2(i,j)
+                    ! Aaron - land already returns kg m-2 s-1 using Noah's air density.
+                    if (islimsk(i,j) /= 1) evap(i,j) = qflux(i,j) * ro2(i,j)
                     tskin(i,j) = tsurf(i,j)
                 endif
 

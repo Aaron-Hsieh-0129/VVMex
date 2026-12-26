@@ -857,11 +857,33 @@ if USE_TAIWAN_TOPO and os.path.exists(SOURCE_TW_DATA):
 
         # Coarsening and Variable Conversion
         temp_height[sy:ey, sx:ex] = get_mean_2d(raw_h, COARSE_FACTOR)[:dy_len, :dx_len]
-        temp_lu = get_mode_2d(ds.variables['lu'][:], COARSE_FACTOR)[:dy_len, :dx_len]
+        raw_lu = ds.variables['lu'][:]
+        temp_lu = get_mode_2d(raw_lu, COARSE_FACTOR)[:dy_len, :dx_len]
         lu[sy:ey, sx:ex]    = usgs_to_igbp[temp_lu] # Apply USGS -> IGBP conversion
         
-        soil[sy:ey, sx:ex]  = get_mode_2d(ds.variables['soil'][:], COARSE_FACTOR)[:dy_len, :dx_len]
-        slope[sy:ey, sx:ex] = get_mode_2d(ds.variables['slope'][:], COARSE_FACTOR)[:dy_len, :dx_len]
+        # VVM create_topolsm.F excludes USGS water (16) from both votes.
+        def land_mode(name, max_class, water):
+            raw = ds.variables[name][:]
+            if COARSE_FACTOR == 1:
+                selected = raw[:dy_len, :dx_len]
+            else:
+                classes = np.array([k for k in range(1, max_class + 1) if k != water])
+                counts = np.stack([get_mean_2d((raw_lu != 16) & (raw == k), COARSE_FACTOR)
+                                   for k in classes])[:, :dy_len, :dx_len]
+                selected = np.where(counts.max(axis=0) > 0, classes[counts.argmax(axis=0)], water)
+            return np.where(temp_lu == 16, water, selected)
+
+        land_soil = land_mode('soil', 19, 14)
+        missing = (temp_lu != 16) & (land_soil == 14)
+        if missing.any():
+            from scipy.ndimage import distance_transform_edt
+            if not np.any(land_soil != 14):
+                raise ValueError("No valid Taiwan land soil category available")
+            # Break distance ties by row, then column, as in LandProcess.
+            nearest = distance_transform_edt(land_soil.T == 14, return_distances=False, return_indices=True)
+            land_soil.T[missing.T] = land_soil.T[tuple(nearest[:, missing.T])]
+        soil[sy:ey, sx:ex] = land_soil
+        slope[sy:ey, sx:ex] = land_mode('slope', 9, 0)
         gvf[sy:ey, sx:ex]   = get_mean_2d(ds.variables['gvf'][:], COARSE_FACTOR)[:dy_len, :dx_len]
         lai[sy:ey, sx:ex]   = get_mean_2d(ds.variables['lai'][:], COARSE_FACTOR)[:dy_len, :dx_len]
         albedo[sy:ey, sx:ex] = get_mean_2d(ds.variables['albedo'][:], COARSE_FACTOR)[:dy_len, :dx_len]
@@ -1012,7 +1034,7 @@ variables_config = {
     },
     'slopetype': {
         'data': np.roll(slope, (roll_idx_y, roll_idx_x), axis=(0,1)), 'dims': ('ny', 'nx'), 'units': 'category', 'dtype': 'i4',
-        'long_name': 'Slope category'
+        'long_name': 'Noah Zobler slope category'
     },
     'Tg': {
         'data': np.roll(Tg, (roll_idx_y, roll_idx_x), axis=(0,1)), 'dims': ('ny', 'nx'), 'units': 'K', 'dtype': 'f8',
@@ -1250,15 +1272,15 @@ print("Spatial initialization file generated successfully!")
 # 19: White Sand
 
 # ==============================================================================
-# Noah LSM Slope Types (slopetyp)
+# Noah Zobler slope types (slopetype), independent of the vegetation numbering
 # ==============================================================================
-#  1: 0 - 8%      (Flat)
-#  2: 8 - 16%     (Gently Sloping)
-#  3: 16 - 30%    (Sloping)
-#  4: 30 - 45%    (Steep)
-#  5: 45 - 60%    (Very Steep)
-#  6: 60 - 90%  
-#  7: 90 - 120%
-#  8: 120 - 150%
-#  9: > 150%      (Cliff)
+#  1: 0-8%
+#  2: 8-30%
+#  3: >30%
+#  4: 0-30% (mixed classes 1 and 2)
+#  5: Classes 1 and 3
+#  6: Classes 2 and 3
+#  7: Classes 1, 2 and 3
+#  8: Unused
+#  9: Glacial ice
 

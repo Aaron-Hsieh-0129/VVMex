@@ -860,3 +860,17 @@ add_vvm_unit_test(test_horizontal_wind_topology_constraint DEVICE MPI
 # Startup data collectives, uneven mapped boundary-distance prefixes and
 # canonical/legacy checkpoint selection under both MPI and NCCL builds.
 add_vvm_device_unit_test(test_mapped_startup ${TEST_DIR}/configs/2dbubble.json 4)
+
+vvm_add_test_executable(test_surface_forcing
+    LIBRARIES vvm_land vvm_surface vvm_core vvm_utils Kokkos::kokkos MPI::MPI_CXX)
+foreach(_ranks IN ITEMS 1 2)
+    if(_ranks EQUAL 1 OR VVM_TEST_MULTIRANK)
+        set(_test test_surface_forcing_r${_ranks})
+        add_test(NAME ${_test}
+            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${_ranks}
+                    ${VVM_MPI_BIND_ARGS} ${MPIEXEC_PREFLAGS} ${GPU_WRAP}
+                    $<TARGET_FILE:test_surface_forcing> ${MPIEXEC_POSTFLAGS})
+        set_tests_properties(${_test} PROPERTIES LABELS unit TIMEOUT 120)
+        _vvm_set_test_resources(${_test} ${_ranks})
+    endif()
+endforeach()

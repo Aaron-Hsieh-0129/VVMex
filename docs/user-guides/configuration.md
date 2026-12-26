@@ -1564,7 +1564,24 @@ The model reports `Km_Kh_cap_m2_s` at startup.
 | `enable` | bool | `false` | Enables the surface process wrapper. |
 | `frequency_s` | real | `1` | Surface/land/ocean call frequency in seconds. Use an integer multiple of `simulation.dt_s`. |
 | `land_scheme` | string | `"none"` | `none` or `noahlsm`. `noahlsm` calls the Fortran Noah land model on land points. |
+| `slope_classification` | string | `"zobler"` | Select the `slopetype` coding used by the input file. Options are `"zobler"` and `"percent_bins"`. |
 | `ocean_scheme` | string | `"none"` | `none`, `sflux_2d`, `sflux_tc_2d`, or `tco_ocean`. |
+
+For `land_scheme = "noahlsm"`, use these 2-D inputs on land cells (`sea_land_ice_mask = 1`).
+
+| Field | Type or units | Accepted values |
+| --- | --- | --- |
+| `vegtype` | Integer code | MODIS IGBP 1–20, excluding 17 (water). |
+| `soiltype` | Integer code | STATSGO 1–19. Noah replaces 14 (water) with the nearest valid land soil. |
+| `slopetype` | Integer code | Class 1–9 according to `slope_classification`. |
+| `gvf`, `shdmin`, `shdmax`, `albedo` | % | 0–100. |
+| `lai` | m²/m² | Zero or greater. |
+
+Use `"zobler"` for files from `generate_init_nc.py`. Classes 1–3 represent 0–8%, 8–30% and above 30%. Classes 4–7 represent mixed slopes, 8 is unused and 9 denotes glacial ice.
+
+Select `"percent_bins"` only for files with slope breaks at 8, 16, 30, 45, 60, 90, 120 and 150%. For example, class 9 then means a slope above 150%.
+
+For older P3 checkpoints without accumulated precipitation, restart at a multiple of `frequency_s`.
 
 Choosing `sflux_2d` or `sflux_tc_2d` uses the C++ surface-flux implementation for ocean points and disables the ocean part inside the land process. `grid.vertical_coordinate_type: rcemip` also relaxes the surface wind-speed floor from `1e-3` to `1`.
 

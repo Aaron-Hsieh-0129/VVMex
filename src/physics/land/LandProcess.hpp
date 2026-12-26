@@ -19,7 +19,8 @@ extern "C" {
         VVM::Real* t1, VVM::Real* q1, VVM::Real* u1, VVM::Real* v1, VVM::Real* ps, VVM::Real* prsl1, 
         VVM::Real* prcp, VVM::Real* swdn, VVM::Real* lwdn, VVM::Real* swnet, VVM::Real* hgt, VVM::Real* prslki_in,
         VVM::Real* stc, VVM::Real* smc, VVM::Real* slc, VVM::Real* tskin, VVM::Real* canopy, VVM::Real* snwdph, VVM::Real* sneqv,
-        VVM::Real* hflux, VVM::Real* qflux, VVM::Real* evap, VVM::Real* gfx, VVM::Real* zorl, VVM::Real* cmx, VVM::Real* chx, VVM::Real* lai, bool rdlai2d);
+        VVM::Real* hflux, VVM::Real* qflux, VVM::Real* evap, VVM::Real* gfx, VVM::Real* zorl, VVM::Real* cmx, VVM::Real* chx, VVM::Real* lai, bool rdlai2d,
+        VVM::Real* frozen_fraction, VVM::Real* qsurf);
 }
 
 extern "C" {
@@ -42,11 +43,11 @@ public:
 
     void init();
     void run(VVM::Real dt, bool fluxes_only = false);
-    void accumulate_precipitation(Real dt, Real interval);
+    void accumulate_precipitation(Real dt);
     void finalize();
     void load_land_state();
     void prepare_static_data();
-    void preprocessing_and_packing();
+    void preprocessing_and_packing(Real dt);
     void postprocessing_and_unpacking(bool fluxes_only);
     template<size_t Dim>
     void calculate_tendencies(const std::string& var_name, 
@@ -78,7 +79,8 @@ private:
     view_2d_int_ll m_islimsk, m_vegtype, m_soiltype, m_slopetype;
 
     view_2d_ll m_t1, m_q1, m_u1, m_v1, m_ps, m_prsl1, m_prcp, m_swdn, m_swnet, m_lwdn, m_hgt, m_prslki;
-    view_2d_ll m_interval_precip;
+    view_2d_ll m_frozen_fraction, m_qsurf;
+    bool accumulated_ = false;
     view_2d_ll m_sigmaf, m_sfemis, m_alb, m_shdmin, m_shdmax;
 
     view_3d_ll m_stc, m_smc, m_slc;

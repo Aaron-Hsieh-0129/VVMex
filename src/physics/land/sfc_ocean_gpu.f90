@@ -162,9 +162,9 @@
                      ep(i, jj) = 0.0
                      gflux(i, jj) = 0.0
 
-      !  --- ...    rcp  = rho cp ch v
-
-                     rch = rho*cp*ch(i, jj)*wind
+                     ! rch = rho*cp*ch(i, jj)*wind
+                     ! Aaron - SFCDIF already returns an exchange velocity in m/s.
+                     rch = rho*cp*ch(i, jj)
                      !cmm(i, jj) = cm(i, jj)*wind
                      !chh(i, jj) = rho*ch(i, jj)*wind
 
