@@ -252,10 +252,11 @@ key. Without either setting, the step stays fixed.
 For gradual recovery, add `"max_step_increase_pct": 5` inside `variable_dt`.
 Each step can grow by at most 5% and can shrink immediately. The controller
 lands on output and physics times. Radiation and surface coefficients
-start at time zero in all stepping modes. With variable stepping, P3 and Noah,
-the first step diagnoses surface fluxes without advancing the soil. Each
-completed surface interval then advances Noah once using the time-weighted
-rain and ice flux. The next interval uses the updated fluxes.
+start at time zero in all stepping modes. With P3 enabled, both fixed and
+variable steps diagnose initial Noah fluxes without advancing the soil.
+Noah then advances once per completed surface interval using the time-weighted
+rain and ice fluxes. The next interval uses the updated surface fluxes.
+Without precipitation inputs, Noah uses zero rain and snow.
 
 With turbulence enabled, the controller also limits the estimated explicit
 diffusion number to 0.9 using the mesh and density bound and the largest

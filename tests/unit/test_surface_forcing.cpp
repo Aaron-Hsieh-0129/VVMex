@@ -25,9 +25,6 @@ run(const Utils::ConfigurationManager& config,
     const int h = grid.get_halo_cells();
     const int nx = grid.get_local_total_points_x(), ny = grid.get_local_total_points_y();
     const int x0 = grid.get_local_physical_start_x(), y0 = grid.get_local_physical_start_y();
-    for (auto name : {"precip_liq_surf_flux", "precip_ice_surf_flux"}) {
-        state.add_field<2>(name, {ny, nx});
-    }
     auto set = [&](const char* name, double value) {
         Kokkos::deep_copy(state.get_field<2>(name).get_mutable_device_data(), real(value));
     };
@@ -75,6 +72,16 @@ run(const Utils::ConfigurationManager& config,
     set("lai", 3);
     land.init();
     require(get("soiltype", 1) == 4 && get("soiltype", 0) == 14, "coastal soil classification");
+    land.accumulate_precipitation(real(1));
+    land.run(real(120), true);
+    const auto dry_heat = get("hfx", 1), dry_water = get("le", 1);
+    for (auto name : {"precip_liq_surf_flux", "precip_ice_surf_flux"}) {
+        state.add_field<2>(name, {ny, nx});
+        set(name, 0);
+    }
+    land.run(real(120), true);
+    require(get("hfx", 1) == dry_heat && get("le", 1) == dry_water,
+            "Noah without P3 must match explicit zero precipitation");
     land.run(real(120));
     require(std::abs(get("zorl", 1) - 0.2) < 1.e-5, "mixed forest minimum roughness");
     require(std::abs(get("sfemis", 1) - 0.93) < 1.e-5, "mixed forest minimum emissivity");
@@ -110,16 +117,14 @@ run(const Utils::ConfigurationManager& config,
     set("gvf", 30);
     set("sneqv", 0);
     set("snwdph", 0);
-    set("noah_qsurf", -1);
     land.load_land_state();
     land.run(real(1), true);
     const double neutral = get("chx", 1);
-    require(get("noah_qsurf", 1) > 0, "missing Noah surface humidity");
-    set("noah_qsurf", .015);
+    const double moisture_flux = get("le", 1);
     land.run(real(1), true);
-    require(get("chx", 1) > neutral, "surface humidity must affect stability");
+    require(neutral > 0 && get("chx", 1) == neutral && get("le", 1) == moisture_flux,
+            "repeated flux diagnostics must not feed surface humidity back into stability");
 
-    set("noah_qsurf", -1);
     set("sneqv", 200);
     set("snwdph", 1500);
     land.load_land_state();
@@ -135,7 +140,6 @@ run(const Utils::ConfigurationManager& config,
     set("st1", 273.16);
     set_air("th", 274);
     set_air("qv", .004);
-    set("noah_qsurf", -1);
     land.load_land_state();
     set("precip_liq_surf_flux", .01);
     set("precip_ice_surf_flux", 0);
@@ -166,7 +170,6 @@ run(const Utils::ConfigurationManager& config,
     for (bool frost : {false, true}) {
         const double q = frost ? .003 : .00025;
         set_air("qv", q / (1 - q));
-        set("noah_qsurf", -1);
         for (auto name : {"Tg", "st1", "st2", "st3", "st4"}) set(name, 260);
         for (auto name : {"sl1", "sl2", "sl3", "sl4"}) set(name, .1);
         set("swdn_sfc", frost ? 0 : 50);

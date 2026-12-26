@@ -20,7 +20,7 @@ extern "C" {
         VVM::Real* prcp, VVM::Real* swdn, VVM::Real* lwdn, VVM::Real* swnet, VVM::Real* hgt, VVM::Real* prslki_in,
         VVM::Real* stc, VVM::Real* smc, VVM::Real* slc, VVM::Real* tskin, VVM::Real* canopy, VVM::Real* snwdph, VVM::Real* sneqv,
         VVM::Real* hflux, VVM::Real* qflux, VVM::Real* evap, VVM::Real* gfx, VVM::Real* zorl, VVM::Real* cmx, VVM::Real* chx, VVM::Real* lai, bool rdlai2d,
-        VVM::Real* frozen_fraction, VVM::Real* qsurf);
+        VVM::Real* frozen_fraction);
 }
 
 extern "C" {
@@ -79,7 +79,7 @@ private:
     view_2d_int_ll m_islimsk, m_vegtype, m_soiltype, m_slopetype;
 
     view_2d_ll m_t1, m_q1, m_u1, m_v1, m_ps, m_prsl1, m_prcp, m_swdn, m_swnet, m_lwdn, m_hgt, m_prslki;
-    view_2d_ll m_frozen_fraction, m_qsurf;
+    view_2d_ll m_frozen_fraction;
     bool accumulated_ = false;
     view_2d_ll m_sigmaf, m_sfemis, m_alb, m_shdmin, m_shdmax;
 

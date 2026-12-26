@@ -277,7 +277,8 @@ def main():
                 np.testing.assert_allclose(b[name][:], totals[phase] if t < 4 else 0.,
                                            rtol=1.e-10, atol=1.e-15)
     with h5py.File(partial[0]) as r, h5py.File(fixed[2]) as full:
-        for name in ("noah_qsurf", "noah_rain_mass", "noah_snow_mass"):
+        assert "noah_qsurf" not in full["Step0"]
+        for name in ("noah_rain_mass", "noah_snow_mass"):
             np.testing.assert_array_equal(r["Step0"][name][:], full["Step0"][name][:])
     config["simulation"]["variable_dt"] = controller
     # Both controllers choose two half steps here. Noah must see the same rain.

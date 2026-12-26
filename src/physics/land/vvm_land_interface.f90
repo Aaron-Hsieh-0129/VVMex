@@ -31,7 +31,7 @@ contains
         t1, q1, u1, v1, ps, prsl1, prcp, swdn, lwdn, swnet, hgt, prslki_in, &
         stc, smc, slc, tskin, canopy, snwdph, sneqv, &
         hflux, qflux, evap, gfx, zorl, cmx, chx, & 
-        lai, rdlai2d, frozen_fraction, qsurf) bind(c, name="run_vvm_land_wrapper")
+        lai, rdlai2d, frozen_fraction) bind(c, name="run_vvm_land_wrapper")
         
         integer(c_int), value :: use_tco_ocean
         integer(c_int), value :: nx, ny, nsoil
@@ -76,7 +76,7 @@ contains
         real(c_vvm_real) :: tsurf(nx,ny)
         logical        :: flag_iter(nx,ny), flag_guess(nx,ny)
         
-        real(c_vvm_real), intent(inout) :: qsurf(nx,ny)
+        real(c_vvm_real) :: qsurf(nx,ny)
         real(c_vvm_real), intent(in) :: frozen_fraction(nx,ny)
         real(c_vvm_real) :: ep1d(nx,ny), cover, ratio, exposed
         real(c_vvm_real) :: lwdn_eff(nx,ny), swnet_eff(nx,ny)
@@ -116,10 +116,10 @@ contains
         !$acc              sigmaf, sfemis, alb, shdmin, shdmax, lai, &
         !$acc              t1, q1, u1, v1, ps, prsl1, prcp, swdn, lwdn, swnet, hgt, &
         !$acc              stc, smc, slc, tskin, canopy, snwdph, sneqv, hflux, qflux, evap, gfx, zorl, cmx, chx, &
-        !$acc              frozen_fraction, qsurf) &
+        !$acc              frozen_fraction) &
         !$acc      create(psi, prslki, tg, z0rl, z0base, cd, cdq, rb, stress, &
         !$acc             ustar, sfcw, ddvel, &
-        !$acc             tsurf, flag_iter, flag_guess, &
+        !$acc             tsurf, flag_iter, flag_guess, qsurf, &
         !$acc             lwdn_eff, swnet_eff, &
         !$acc             ep1d, tgclim, snoalb, albedo2, &
         !$acc             tprcp, srflag, sncover, drain, runof, zice, cice, xtice, snomt, &
@@ -197,6 +197,7 @@ contains
                 ep1d(i,j) = 0.0_c_vvm_real
                 hflux(i,j) = 0.0_c_vvm_real
                 qflux(i,j) = 0.0_c_vvm_real
+                qsurf(i,j) = 0.0_c_vvm_real
                 sncover(i,j) = 0.0_c_vvm_real
                 snomt(i,j) = 0.0_c_vvm_real
 
@@ -213,7 +214,7 @@ contains
         end do
         
         call sfc_diff_gpu(myim, nx, 1, ncld, &
-             hgt, hgt, z0rl, z0base, psi, tsurf, t1, qsurf, q1, sfcw, &
+             hgt, hgt, z0rl, z0base, psi, tsurf, t1, q1, q1, sfcw, &
              czil, vegtype, isurban, iz0tlnd, flag_iter, &
              cd, cdq, rb, stress, ustar, async_id)
 

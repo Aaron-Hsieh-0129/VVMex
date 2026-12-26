@@ -22,6 +22,10 @@ namespace VVM {
 namespace Physics {
 
 namespace {
+bool has_precipitation(const Core::State& state) {
+    return state.has_field("precip_liq_surf_flux") || state.has_field("precip_ice_surf_flux");
+}
+
 // Only needed for legacy coastal inputs with STATSGO water on Noah land cells.
 void fill_water_soil(const Core::Grid& grid, Core::State& state) {
     const auto& domain = grid.horizontal_specification();
@@ -102,7 +106,6 @@ LandProcess::LandProcess(const Utils::ConfigurationManager& config,
     m_ps = view_2d_ll("lsm_ps", m_nx, m_ny); // Surface pressure
     m_prsl1 = view_2d_ll("lsm_prsl1", m_nx, m_ny); // Pressure at first layer of atmosphere
     m_frozen_fraction = view_2d_ll("lsm_frozen_fraction", m_nx, m_ny);
-    m_qsurf = view_2d_ll("lsm_qsurf", m_nx, m_ny);
     m_prcp = view_2d_ll("lsm_prcp", m_nx, m_ny);
     m_swdn = view_2d_ll("lsm_swdn", m_nx, m_ny);
     m_swnet = view_2d_ll("lsm_swnet", m_nx, m_ny);
@@ -174,11 +177,10 @@ LandProcess::LandProcess(const Utils::ConfigurationManager& config,
     if (!state.has_field("swup_sfc")) state.add_field<2>("swup_sfc", {ny, nx}, Core::FieldMetadata{Core::GridStaggering::Surface, "W m-2", "surface upward shortwave radiative flux"});
     if (!state.has_field("lwdn_sfc")) state.add_field<2>("lwdn_sfc", {ny, nx}, Core::FieldMetadata{Core::GridStaggering::Surface, "W m-2", "surface downward longwave radiative flux"});
 
-    const auto add = [&](const char* name, const char* unit, const char* description, Real value = 0) {
+    const auto add = [&](const char* name, const char* unit, const char* description) {
         state.add_field<2>(name, {ny, nx}, {Core::GridStaggering::Surface, unit, description});
-        Kokkos::deep_copy(state.get_field<2>(name).get_mutable_device_data(), value);
+        Kokkos::deep_copy(state.get_field<2>(name).get_mutable_device_data(), real(0));
     };
-    add("noah_qsurf", "kg kg-1", "Previous Noah surface specific humidity", real(-1));
     add("noah_rain_mass", "kg m-2", "Liquid precipitation since the last Noah update");
     add("noah_snow_mass", "kg m-2", "Solid precipitation since the last Noah update");
     m_use_tco_ocean = (ocean_scheme == "tco_ocean") ? 1 : 0; // false/true: 0/1 
@@ -362,6 +364,7 @@ void LandProcess::prepare_static_data() {
 }
 
 void LandProcess::accumulate_precipitation(Real dt) {
+    if (!precip_liq_surf_flux_ref_.resolved() && !has_precipitation(state_)) return;
     const auto rain = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_device_data();
     const auto snow = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
     const auto liquid = state_.get_field<2>("noah_rain_mass").get_mutable_device_data();
@@ -389,9 +392,11 @@ void LandProcess::preprocessing_and_packing(Real dt) {
     auto& pibar_v = pibar_ref_.get(state_, "pibar").get_device_data();
     auto& topo_v = topo_ref_.get(state_, "topo").get_device_data();
     
-    const auto qsurf = state_.get_field<2>("noah_qsurf").get_device_data();
-    const auto rain = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_device_data();
-    const auto snow = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
+    Core::Field<2>::ViewType rain, snow;
+    if (!accumulated_ && has_precipitation(state_)) {
+        rain = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_device_data();
+        snow = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
+    }
     const auto liquid = state_.get_field<2>("noah_rain_mass").get_mutable_device_data();
     const auto solid = state_.get_field<2>("noah_snow_mass").get_mutable_device_data();
     const bool integrated = accumulated_;
@@ -415,9 +420,8 @@ void LandProcess::preprocessing_and_packing(Real dt) {
             m_swdn(i,j) = swdn_sfc_v(vj, vi);
             m_swnet(i,j) = swdn_sfc_v(vj, vi) - swup_sfc_v(vj, vi);
             m_lwdn(i,j) = lwdn_sfc_v(vj, vi);
-            m_qsurf(i,j) = m_islimsk(i,j) == 1 && qsurf(vj,vi) >= 0 ? qsurf(vj,vi) : m_q1(i,j);
-            const Real r = integrated ? liquid(vj,vi) / dt : rain(vj,vi);
-            const Real s = integrated ? solid(vj,vi) / dt : snow(vj,vi);
+            const Real r = integrated ? liquid(vj,vi) / dt : (rain.data() ? rain(vj,vi) : real(0));
+            const Real s = integrated ? solid(vj,vi) / dt : (snow.data() ? snow(vj,vi) : real(0));
             m_prcp(i,j) = r + s;
             m_frozen_fraction(i,j) = r + s > 0 ? s / (r + s) : real(0);
             if (integrated) liquid(vj,vi) = solid(vj,vi) = 0;
@@ -426,7 +430,6 @@ void LandProcess::preprocessing_and_packing(Real dt) {
 }
 
 void LandProcess::postprocessing_and_unpacking(bool fluxes_only) {
-    const auto qsurf = state_.get_field<2>("noah_qsurf").get_mutable_device_data();
     auto& hfx_v    = hfx_ref_.get(state_, "hfx").get_mutable_device_data();
     auto& le_v     = le_ref_.get(state_, "le").get_mutable_device_data();
     auto& gfx_v     = gfx_ref_.get(state_, "gfx").get_mutable_device_data();
@@ -467,7 +470,6 @@ void LandProcess::postprocessing_and_unpacking(bool fluxes_only) {
 
             cmx(vj, vi) = m_cmx(i, j);
             chx(vj, vi) = m_chx(i, j);
-            if (m_islimsk(i,j) == 1) qsurf(vj,vi) = Kokkos::clamp(m_qsurf(i,j), real(0), real(1));
             if (fluxes_only) return;
 
             Tg(vj, vi) = m_tskin(i, j);
@@ -520,7 +522,7 @@ void LandProcess::run(VVM::Real dt, bool fluxes_only) {
         m_stc.data(), m_smc.data(), m_slc.data(), m_tskin.data(), 
         m_canopy.data(), m_snwdph.data(), m_sneqv.data(),
         m_hflux.data(), m_qflux.data(), m_evap.data(), m_gfx.data(), m_zorl.data(), m_cmx.data(), m_chx.data(),
-        m_lai.data(), true, m_frozen_fraction.data(), m_qsurf.data());
+        m_lai.data(), true, m_frozen_fraction.data());
 
     postprocessing_and_unpacking(fluxes_only);
     if (fluxes_only) {
@@ -531,7 +533,7 @@ void LandProcess::run(VVM::Real dt, bool fluxes_only) {
 
 void LandProcess::finalize() {
     unregister_openacc();
-    m_frozen_fraction = {}; m_qsurf = {};
+    m_frozen_fraction = {};
     m_islimsk = {}; m_vegtype = {}; m_soiltype = {}; m_slopetype = {};
     m_zorl = {}; m_cmx = {}; m_chx = {}; m_t1 = {}; m_q1 = {}; m_u1 = {}; m_v1 = {};
     m_ps = {}; m_prsl1 = {}; m_prcp = {}; m_swdn = {}; m_lwdn = {}; m_swnet = {};
@@ -541,7 +543,7 @@ void LandProcess::finalize() {
 }
 
 void LandProcess::register_openacc() {
-    MAP_KOKKOS_DEVICE(m_frozen_fraction); MAP_KOKKOS_DEVICE(m_qsurf);
+    MAP_KOKKOS_DEVICE(m_frozen_fraction);
     MAP_KOKKOS_DEVICE(m_islimsk); MAP_KOKKOS_DEVICE(m_vegtype); 
     MAP_KOKKOS_DEVICE(m_soiltype); MAP_KOKKOS_DEVICE(m_slopetype); MAP_KOKKOS_DEVICE(m_zorl); MAP_KOKKOS_DEVICE(m_cmx); MAP_KOKKOS_DEVICE(m_chx);
     MAP_KOKKOS_DEVICE(m_t1); MAP_KOKKOS_DEVICE(m_q1); 
@@ -555,7 +557,7 @@ void LandProcess::register_openacc() {
 }
 
 void LandProcess::unregister_openacc() {
-    UNMAP_KOKKOS_DEVICE(m_frozen_fraction); UNMAP_KOKKOS_DEVICE(m_qsurf);
+    UNMAP_KOKKOS_DEVICE(m_frozen_fraction);
     UNMAP_KOKKOS_DEVICE(m_islimsk); UNMAP_KOKKOS_DEVICE(m_vegtype); 
     UNMAP_KOKKOS_DEVICE(m_soiltype); UNMAP_KOKKOS_DEVICE(m_slopetype); UNMAP_KOKKOS_DEVICE(m_zorl); UNMAP_KOKKOS_DEVICE(m_cmx); UNMAP_KOKKOS_DEVICE(m_chx);
     UNMAP_KOKKOS_DEVICE(m_t1); UNMAP_KOKKOS_DEVICE(m_q1); 
