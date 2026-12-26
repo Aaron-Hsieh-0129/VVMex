@@ -51,8 +51,8 @@ void resolve_analytic(InitializationConfig& result, Json& ic) {
     require(mapped == result.rll, "case '" + name + "' is incompatible with grid geometry");
     require(!mapped || (!ic.contains("source_file") && !ic.contains("surface_file")),
         "analytic RLL cases do not read external files");
-    require(name != "gaussian_mountain" || ic.contains("source_file"),
-        "gaussian_mountain requires a text profile in source_file");
+    require(mapped || ic.contains("source_file"),
+        name + " requires a text profile in initial_conditions.source_file");
     require(name != "gaussian_mountain" || !ic.contains("surface_file"),
         "gaussian_mountain generates its own terrain");
     const auto parameters = ic.value("parameters", Json::object());

@@ -187,6 +187,12 @@ Initializer::initialize_background_state() const {
     }
 
     if (!uses_rll_initialization(config_)) {
+        const auto& init = config_.initialization();
+        if (!reader_ && init.type == Utils::InitializationConfig::Type::Analytic) {
+            throw std::runtime_error("[Initializer] " + init.case_name +
+                " requires initial_conditions.format='txt' and a text profile in "
+                "initial_conditions.source_file.");
+        }
         // Preserve the ordinary VVMex reader order exactly: first the vertical
         // profile, then the spatial NetCDF state when one is configured.
         if (reader_) {

@@ -334,12 +334,15 @@ The separate `restart` block still identifies the checkpoint.
 }
 ```
 
-The Cartesian Gaussian mountain requires a text profile. `warm_bubble`
-uses the 2-D bubble with `radius_m` of 1000 and `temperature_anomaly_K`
-of 5 by default. It accepts a profile and surface file. The existing
-`2dbubble`, `3dbubble` and `topo` names are also accepted. For an analytic
-RLL `barotropic_jet` or `rll_mountain`, put jet and mountain parameters
-together in `parameters`. The jet case defaults to 1.
+All Cartesian analytic cases (`gaussian_mountain`, `warm_bubble`, `2dbubble`,
+`3dbubble` and `topo`) require a text profile in `initial_conditions.source_file`.
+Legacy configurations also need `initial_conditions.format` set to `txt`.
+`warm_bubble` is an alias for `2dbubble` and defaults to `radius_m` of 1000
+and `temperature_anomaly_K` of 5.
+
+The RLL cases `barotropic_jet` and `rll_mountain` generate their own reference
+atmosphere. Put jet and mountain parameters together in `parameters`.
+The jet case defaults to 1.
 
 ### Legacy input keys and shared options
 
@@ -349,8 +352,8 @@ Other modes have the input rules in the table above.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `format` | string | *required unless idealized* | `txt` or `netcdf`; any other value is rejected. `txt` reads a sounding through `TxtReader`. |
-| `source_file` | string | *required unless idealized* | Path to the profile used to initialize pressure, thermodynamics, and winds. Required whenever `format` is `txt`. |
+| `format` | string | *required for text profiles* | `txt` or `netcdf`; any other value is rejected. `txt` reads a sounding through `TxtReader`. |
+| `source_file` | string | *required for text profiles* | Path to the profile used to initialize pressure, thermodynamics, and winds. Required whenever `format` is `txt`. |
 | `diagnose_wind_from_vorticity` | bool | `false` | Diagnose initial winds when the wind solver is active. Mapped grids do this automatically except when importing 3-D RLL winds. |
 | `gaussian_mountain.height_m`, `.half_width_m` | real | `800`, `2000` | Positive peak height and width in meters. Leave at least two atmospheric levels above the peak. |
 | `gaussian_mountain.center_x_m` | real | half the domain length | Horizontal center of Cartesian terrain in meters. |

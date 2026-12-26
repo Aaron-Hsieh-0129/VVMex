@@ -94,9 +94,19 @@ void run() {
         {"source_file", "profile.txt"}, {"parameters", {{"height_m", 400.}}}}}};
     check(Init::resolve(cfg).case_name == "gaussian_mountain" &&
           cfg["initial_conditions"]["gaussian_mountain"]["height_m"] == 400., "mountain parameters");
+    for (const char* name : {"warm_bubble", "2dbubble", "3dbubble", "topo", "gaussian_mountain"}) {
+        cfg = {{"initial_conditions", {{"type", "analytic"}, {"case", name}}}};
+        reject(cfg);
+        cfg["initial_conditions"]["source_file"] = "";
+        reject(cfg);
+        cfg["initial_conditions"]["source_file"] = "snd.txt";
+        const auto analytic = Init::resolve(cfg);
+        check(analytic.type == Init::Type::Analytic && cfg["initial_conditions"]["format"] == "txt",
+            "Cartesian analytic profile");
+    }
     reject({{"initial_conditions", {{"type", "analytic"}, {"case", "unknown"}}}});
     reject({{"initial_conditions", {{"type", "analytic"}, {"case", "warm_bubble"},
-        {"parameters", {{"raduis", 1000.}}}}}});
+        {"source_file", "snd.txt"}, {"parameters", {{"raduis", 1000.}}}}}});
 }
 } // namespace
 
