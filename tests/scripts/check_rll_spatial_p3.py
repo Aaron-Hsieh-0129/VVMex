@@ -221,8 +221,7 @@ def main():
             np.testing.assert_allclose(a["Step0"][name][:], b["Step0"][name][:],
                                        rtol=1.e-10, atol=1.e-13, err_msg=name)
     config["simulation"]["dt_s"] = 1.
-    # A cold start needs fluxes immediately, but only a completed rainfall
-    # interval should advance the soil. Use four base steps per Noah call.
+    # VVM advances Noah at the start of each four-second interval.
     sponge.clear()
     land = dict(sea_land_ice_mask=1, vegtype=10, soiltype=6, slopetype=1,
                 Tg=298., albedo=18., gvf=60., lai=3., shdmax=80., shdmin=30.)
@@ -235,7 +234,7 @@ def main():
     config["physics"]["surface_process"] = dict(enable=True, frequency_s=4,
                                                 land_scheme="noahlsm", ocean_scheme="sflux_2d")
     config["simulation"]["variable_dt"] = dict(enable=True, cfl_target=4.e-5, max_step_increase_pct=5)
-    config["output"]["fields_to_output"].extend(["cmx", "VEN2D", "hfx", "le", "st1"])
+    config["output"]["fields_to_output"].extend(["cmx", "VEN2D", "hfx", "le", "st1", "sneqv"])
     surface = run("noah", ["nc", "ni"], 8)
     compare(surface[:2], run("auto_noah", [], 1, typed_file=work / "input.nc"))
     with h5py.File(surface[0]) as start, h5py.File(surface[1]) as first, \
@@ -246,42 +245,48 @@ def main():
             flux = first["Step0"][name][:]
             assert np.isfinite(flux).all() and np.any(flux != 0), name
             np.testing.assert_array_equal(flux, before["Step0"][name][:])
-        np.testing.assert_array_equal(start["Step0/st1"][:], before["Step0/st1"][:])
-        assert np.any(end["Step0/st1"][:] != before["Step0/st1"][:])
+        assert np.any(first["Step0/st1"][:] != start["Step0/st1"][:])
+        for name in ("st1", "cmx", "VEN2D", "hfx", "le"):
+            np.testing.assert_array_equal(first["Step0"][name][:], end["Step0"][name][:])
+        assert np.any(after["Step0/st1"][:] != end["Step0/st1"][:])
+        np.testing.assert_array_equal(end["Step0/sneqv"][:], 0.)
+        assert np.any(end["Step0/noah_snow_mass"][:] > 0.)
+        assert np.any(after["Step0/sneqv"][:] > 0.)
         np.testing.assert_array_equal(first["Step0/VEN2D"][:], first["Step0/cmx"][:])
-        np.testing.assert_array_equal(after["Step0/VEN2D"][:], end["Step0/cmx"][:])
+        np.testing.assert_array_equal(after["Step0/VEN2D"][:], after["Step0/cmx"][:])
 
     resumed = run("noah_restart", ["nc", "ni"], 8, surface[4], previous_dt=0.5)
     for second in (5, 8):
         with h5py.File(surface[second]) as whole, h5py.File(resumed[second - 4]) as restart:
-            for name in ("hfx", "le", "VEN2D", "cmx", "st1"):
+            for name in ("hfx", "le", "VEN2D", "cmx", "st1", "sneqv"):
                 a, b = whole["Step0"][name][:], restart["Step0"][name][:]
-                if second == 5:
-                    np.testing.assert_array_equal(a, b, err_msg=name)
-                else:
-                    # The first post-restart atmospheric step uses first-order time integration.
-                    np.testing.assert_allclose(a, b, rtol=1.e-7, atol=1.e-6, err_msg=name)
+                # The first post-restart atmospheric step uses first-order history.
+                np.testing.assert_allclose(a, b, rtol=1.e-9, atol=1.e-10, err_msg=name)
     controller = config["simulation"].pop("variable_dt")
-    fixed = run("fixed_noah", ["nc", "ni"], 4)
-    partial = run("fixed_partial", ["nc", "ni"], 4, fixed[2])
+    fixed = run("fixed_noah", ["nc", "ni"], 5)
+    partial = run("fixed_partial", ["nc", "ni"], 5, fixed[2])
     totals = {k: 0. for k in ("liq", "ice")}
-    for t in range(1, 5):
+    with h5py.File(fixed[1]) as first:
+        initial_soil = first["Step0/st1"][:]
+        assert np.any(initial_soil != 298.)
+    for t in range(1, 6):
         with h5py.File(fixed[t]) as f:
             b = f["Step0"]
-            if t < 4:
-                np.testing.assert_array_equal(b["st1"][:], 298.)
+            np.testing.assert_array_equal(b["VEN2D"][:], b["cmx"][:])
+            if t <= 4:
+                np.testing.assert_array_equal(b["st1"][:], initial_soil)
             else:
-                assert np.any(b["st1"][:] != 298.)
+                assert np.any(b["st1"][:] != initial_soil)
+                totals = {k: 0. for k in totals}
             for phase, name in [("liq", "noah_rain_mass"), ("ice", "noah_snow_mass")]:
                 totals[phase] += b[f"precip_{phase}_surf_mass"][:]
-                np.testing.assert_allclose(b[name][:], totals[phase] if t < 4 else 0.,
-                                           rtol=1.e-10, atol=1.e-15)
+                np.testing.assert_allclose(b[name][:], totals[phase], rtol=1.e-10, atol=1.e-15)
     with h5py.File(partial[0]) as r, h5py.File(fixed[2]) as full:
         assert "noah_qsurf" not in full["Step0"]
         for name in ("noah_rain_mass", "noah_snow_mass"):
             np.testing.assert_array_equal(r["Step0"][name][:], full["Step0"][name][:])
     config["simulation"]["variable_dt"] = controller
-    # Both controllers choose two half steps here. Noah must see the same rain.
+    # Both controllers choose two half steps here. Noah must see the same state.
     del config["simulation"]["variable_dt"]["max_step_increase_pct"]
     halved = run("noah_halved", ["nc", "ni"], 4)
     with h5py.File(surface[4]) as gradual, h5py.File(halved[4]) as binary:

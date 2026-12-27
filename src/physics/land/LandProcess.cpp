@@ -376,7 +376,6 @@ void LandProcess::accumulate_precipitation(Real dt) {
             liquid(y,x) += rain(y,x) * dt;
             solid(y,x) += snow(y,x) * dt;
         });
-    accumulated_ = true;
 }
 
 void LandProcess::preprocessing_and_packing(Real dt) {
@@ -392,14 +391,8 @@ void LandProcess::preprocessing_and_packing(Real dt) {
     auto& pibar_v = pibar_ref_.get(state_, "pibar").get_device_data();
     auto& topo_v = topo_ref_.get(state_, "topo").get_device_data();
     
-    Core::Field<2>::ViewType rain, snow;
-    if (!accumulated_ && has_precipitation(state_)) {
-        rain = precip_liq_surf_flux_ref_.get(state_, "precip_liq_surf_flux").get_device_data();
-        snow = precip_ice_surf_flux_ref_.get(state_, "precip_ice_surf_flux").get_device_data();
-    }
     const auto liquid = state_.get_field<2>("noah_rain_mass").get_mutable_device_data();
     const auto solid = state_.get_field<2>("noah_snow_mass").get_mutable_device_data();
-    const bool integrated = accumulated_;
 
     Kokkos::parallel_for("PackToLand", 
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {m_nx, m_ny}),
@@ -420,11 +413,11 @@ void LandProcess::preprocessing_and_packing(Real dt) {
             m_swdn(i,j) = swdn_sfc_v(vj, vi);
             m_swnet(i,j) = swdn_sfc_v(vj, vi) - swup_sfc_v(vj, vi);
             m_lwdn(i,j) = lwdn_sfc_v(vj, vi);
-            const Real r = integrated ? liquid(vj,vi) / dt : (rain.data() ? rain(vj,vi) : real(0));
-            const Real s = integrated ? solid(vj,vi) / dt : (snow.data() ? snow(vj,vi) : real(0));
+            const Real r = liquid(vj,vi) / dt;
+            const Real s = solid(vj,vi) / dt;
             m_prcp(i,j) = r + s;
             m_frozen_fraction(i,j) = r + s > 0 ? s / (r + s) : real(0);
-            if (integrated) liquid(vj,vi) = solid(vj,vi) = 0;
+            liquid(vj,vi) = solid(vj,vi) = 0;
         }
     );
 }
@@ -500,7 +493,6 @@ void LandProcess::postprocessing_and_unpacking(bool fluxes_only) {
 
 void LandProcess::run(VVM::Real dt, bool fluxes_only) {
     preprocessing_and_packing(dt);
-    accumulated_ = false;
 
     Kokkos::fence();
 

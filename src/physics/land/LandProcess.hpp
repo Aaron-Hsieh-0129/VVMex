@@ -80,7 +80,6 @@ private:
 
     view_2d_ll m_t1, m_q1, m_u1, m_v1, m_ps, m_prsl1, m_prcp, m_swdn, m_swnet, m_lwdn, m_hgt, m_prslki;
     view_2d_ll m_frozen_fraction;
-    bool accumulated_ = false;
     view_2d_ll m_sigmaf, m_sfemis, m_alb, m_shdmin, m_shdmax;
 
     view_3d_ll m_stc, m_smc, m_slc;
