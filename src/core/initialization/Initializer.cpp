@@ -1117,6 +1117,9 @@ Initializer::initialize_topo() const {
     parameters_.max_topo_idx = maxtopo_h;
 
     // Assign ITYPE
+    // Cartesian VVM starts terrain at K=2 (k=h), leaving the lower boundary at h-1.
+    const bool cartesian = grid_.geometry().kind() == Geometry::GeometryKind::Cartesian;
+    const int first_k = cartesian ? h : 0;
     Kokkos::deep_copy(ITYPEU, real(1.));
     Kokkos::deep_copy(ITYPEV, real(1.));
     Kokkos::deep_copy(ITYPEW, real(1.));
@@ -1124,9 +1127,7 @@ Initializer::initialize_topo() const {
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
         KOKKOS_LAMBDA(const int j, const int i) {
             if (topo(j, i) != 0) {
-                for (int k = 0; k <= topo(j, i); k++) {
-                    ITYPEU(k, j, i) = real(0.);
-                    ITYPEV(k, j, i) = real(0);
+                for (int k = first_k; k <= topo(j, i); k++) {
                     ITYPEW(k, j, i) = real(0);
                 }
             }
@@ -1135,7 +1136,7 @@ Initializer::initialize_topo() const {
 
     // Compute owned faces from both cells since halo exchange only copies from the owner.
     Kokkos::parallel_for("assign_owned_ITYPE",
-        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, h, h}, {nz - h, ny - h, nx - h}),
+        Kokkos::MDRangePolicy<Kokkos::Rank<3>>({first_k, h, h}, {nz - h, ny - h, nx - h}),
         KOKKOS_LAMBDA(const int k, const int j, const int i) {
             ITYPEU(k, j, i) = ITYPEW(k, j, i) * ITYPEW(k, j, i + 1);
             ITYPEV(k, j, i) = ITYPEW(k, j, i) * ITYPEW(k, j + 1, i);
@@ -1149,12 +1150,9 @@ Initializer::initialize_topo() const {
     Kokkos::parallel_for("assign_topou_topov",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
         KOKKOS_LAMBDA(const int j, const int i) {
-            if (topo(j, i + 1) - topo(j, i) > 0) {
-                topou(j, i) = topo(j, i + 1);
-            }
-            if (topo(j + 1, i) - topo(j, i) > 0) {
-                topov(j, i) = topo(j + 1, i);
-            }
+            const auto here = cartesian ? Kokkos::max(topo(j, i), real(h - 1)) : topo(j, i);
+            topou(j, i) = topo(j, i + 1) > here ? topo(j, i + 1) : real(0);
+            topov(j, i) = topo(j + 1, i) > here ? topo(j + 1, i) : real(0);
         });
 
     Kokkos::parallel_for("modifyTopo",

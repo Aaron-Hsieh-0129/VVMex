@@ -457,17 +457,22 @@ TurbulenceProcess::init_boundary_masks(Core::State& state) {
     int max_topo = params_.max_topo_idx;
 
     auto masks = masks_;
+    const bool cartesian = grid_.geometry().kind() == Core::Geometry::GeometryKind::Cartesian;
 
     masks_.reset_to_ones();
 
     Kokkos::parallel_for("Init_DH_Topo_Inside",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({{h, h}}, {{ny - h, nx - h}}),
         KOKKOS_LAMBDA(const int j, const int i) {
-            int NN = static_cast<int>(hx(j, i));
-            if (NN != 0) {
-                for (int k = h; k < NN; ++k) {
-                    masks.turn_off_all(k, j, i);
-                }
+            // Cartesian VVM masks K=2..HX inclusive and closes vertical diffusion at K=1.
+            const int top = static_cast<int>(hx(j, i));
+            const int end = cartesian ? top + 1 : top;
+            for (int k = h; k < end; ++k) {
+                masks.turn_off_all(k, j, i);
+            }
+            if (cartesian) {
+                masks.turn_off(h - 1, j, i, WW1);
+                masks.turn_off(h - 1, j, i, WW2);
             }
         });
 
@@ -589,6 +594,10 @@ TurbulenceProcess::init_boundary_masks(Core::State& state) {
                 masks.turn_off(k, j, h, VU2);
             }
         });
+
+    if (cartesian) {
+        return;
+    }
 
     Kokkos::parallel_for("Init_DH_WW_Bound",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({{0, 0}}, {{ny, nx}}),

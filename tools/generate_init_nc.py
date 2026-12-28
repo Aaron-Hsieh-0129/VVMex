@@ -899,7 +899,7 @@ if USE_TAIWAN_TOPO and os.path.exists(SOURCE_TW_DATA):
             topo[j, i] = 0
 
             if temp_height[j, i] > 0.0:
-                topo_f = 2
+                topo_f = 2  # TaiwanVVM gives positive terrain at least one solid layer.
                 for k_f in range(2, NZ - 1):
                     k_p = k_f - 1
                     if temp_height[j, i] >= z_up[k_p]:
@@ -949,7 +949,7 @@ else:
             is_land = (lu[j, i] != 17) # Check if it is land (not water body)
             
             if is_land:
-                # Land base starts at HALO, plus any extra mountain height
+                # Idealized land may be flat. base_topo counts solid layers.
                 topo[j, i] = base_topo[j, i] + (HALO - 1)
                 if topo[j, i] < HALO:
                     topo[j, i] = 0
@@ -969,18 +969,10 @@ sea_land_ice_mask = np.ones((NY, NX), dtype='i4')
 
 for j in range(NY):
     for i in range(NX):
-        k_cpp = topo[j, i]
-
-        if k_cpp >= HALO:
-            index_z = int(k_cpp - (HALO - 1))
-            safe_z = min(index_z, NZ - 1)
-            height[j, i] = z_up[safe_z] / 1000.0
-        else:
-            height[j, i] = 0.0
-
-        blocked_levels = int(k_cpp - (HALO - 1)) if k_cpp >= HALO else 1
-        safe_mask = min(blocked_levels, NZ)
-        mask[:safe_mask, j, i] = 0
+        # The file starts at k=HALO (Fortran K=2), without the lower boundary.
+        blocked_levels = max(0, int(topo[j, i]) - (HALO - 1))
+        height[j, i] = z_up[min(blocked_levels, NZ - 1)] / 1000.0
+        mask[:blocked_levels, j, i] = 0
 
         if lu[j, i] == 17:  # IGBP 17 = Water bodies
             sea_land_ice_mask[j, i] = 0

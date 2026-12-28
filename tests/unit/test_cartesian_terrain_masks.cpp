@@ -1,4 +1,5 @@
 #include "core/initialization/Initializer.hpp"
+#include "physics/turbulence/TurbulenceProcess.hpp"
 
 #include <array>
 #include <cstdio>
@@ -7,7 +8,54 @@ namespace {
 using namespace VVM;
 
 int
-check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
+check_bottom_diffusion(Core::State& state,
+    const Core::Grid& grid,
+    Core::Parameters& params,
+    const Utils::ConfigurationManager& config,
+    Core::HaloExchanger& halo) {
+    const int h = grid.get_halo_cells();
+    Physics::TurbulenceProcess turbulence(config, grid, params, halo, state);
+    turbulence.initialize(state);
+    for (const auto* name : {"rhobar", "rhobar_up"}) {
+        Kokkos::deep_copy(state.get_field<1>(name).get_mutable_device_data(), real(1));
+    }
+    for (const auto* name : {"RKM", "RKH", "RKZ", "RKQ"}) {
+        Kokkos::deep_copy(state.get_field<3>(name).get_mutable_device_data(), real(1));
+    }
+    Kokkos::deep_copy(params.flex_height_coef_mid.get_mutable_device_data(), real(1));
+    Kokkos::deep_copy(params.flex_height_coef_up.get_mutable_device_data(), real(1));
+
+    // A pulse at h-1 isolates the downward stencil at the first physical level.
+    int bad = 0;
+    for (const std::string name : {"th", "xi", "eta"}) {
+        auto field = state.get_field<3>(name).get_mutable_device_data();
+        Kokkos::deep_copy(field, real(0));
+        Kokkos::deep_copy(Kokkos::subview(field, h - 1, Kokkos::ALL(), Kokkos::ALL()), real(1));
+        auto& tendency = state.get_field<3>("fe_tendency_" + name);
+        turbulence.calculate_tendencies<3>(state, name, tendency);
+        const auto result = tendency.get_host_data();
+        const auto mask =
+            state.get_field<3>(name == "th"   ? "ITYPEW"
+                               : name == "xi" ? "ITYPEV"
+                                              : "ITYPEU")
+                .get_host_data();
+        for (int j = h; j < grid.get_local_total_points_y() - h; ++j) {
+            for (int i = h; i < grid.get_local_total_points_x() - h; ++i) {
+                bad += mask(h, j, i) ? !(result(h, j, i) > 0) : result(h, j, i) != 0;
+            }
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_SUM, grid.get_comm());
+    if (grid.get_mpi_rank() == 0) {
+        std::printf("Cartesian bottom diffusion mismatches (h=%d): %d\n", h, bad);
+    }
+    return bad != 0;
+}
+
+int
+check_faces(Core::State& state,
+    const Core::Grid& grid,
+    Core::Initializer& init,
     Core::HaloExchanger& halo) {
     const int h = grid.get_halo_cells();
     const int nx = grid.get_local_total_points_x();
@@ -18,6 +66,7 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
     const int gx = grid.get_global_points_x();
     const int gy = grid.get_global_points_y();
 
+    const bool cartesian = grid.geometry().kind() == Core::Geometry::GeometryKind::Cartesian;
     const bool bounded =
         grid.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Bounded;
     const auto row = [=](int y) {
@@ -37,7 +86,8 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
     auto z = terrain.get_host_data();
     for (int j = h; j < ny - h; ++j) {
         for (int i = h; i < nx - h; ++i) {
-            z(j, i) = height(x0 + i - h, y0 + j - h);
+            const int level = height(x0 + i - h, y0 + j - h);
+            z(j, i) = cartesian && level == 0 && (i + j) % 2 ? h - 1 : level;
         }
     }
     Kokkos::deep_copy(terrain.get_mutable_device_data(), z);
@@ -65,6 +115,11 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
                 bad[3] += zu(j, i) != (east > here ? east : 0);
                 bad[4] += zv(j, i) != (north > here ? north : 0);
             }
+            if (cartesian) {
+                bad[0] += w(h - 1, j, i) != 1;
+                bad[1] += u(h - 1, j, i) != 1;
+                bad[2] += v(h - 1, j, i) != 1;
+            }
             for (int k = h; k < nz - h; ++k) {
                 bad[0] += w(k, j, i) != (k > here);
                 bad[1] += u(k, j, i) != (k > here && k > east);
@@ -75,7 +130,11 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
     MPI_Allreduce(MPI_IN_PLACE, bad.data(), 5, MPI_INT, MPI_SUM, grid.get_comm());
     if (grid.get_mpi_rank() == 0) {
         std::printf("Terrain mismatches including halos: W=%d U=%d V=%d topou=%d topov=%d\n",
-            bad[0], bad[1], bad[2], bad[3], bad[4]);
+            bad[0],
+            bad[1],
+            bad[2],
+            bad[3],
+            bad[4]);
     }
     return bad != std::array<int, 5>{};
 }
@@ -137,11 +196,15 @@ main(int argc, char** argv) {
         VVM::Core::HaloExchanger halo(grid);
 #endif
         VVM::Core::Initializer init(config, grid, params, state, halo);
-        if (config.get_value<bool>("initial_conditions.reapply_spatial_initial_conditions", false)) {
+        if (config.get_value<bool>("initial_conditions.reapply_spatial_initial_conditions",
+                false)) {
             result |= check_reapplied_terrain(state, grid, init);
         }
         else {
             result |= check_faces(state, grid, init, halo);
+            if (grid.geometry().kind() == VVM::Core::Geometry::GeometryKind::Cartesian) {
+                result |= check_bottom_diffusion(state, grid, params, config, halo);
+            }
         }
 #if defined(ENABLE_NCCL)
         ncclCommDestroy(comm);
