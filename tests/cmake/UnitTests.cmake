@@ -509,6 +509,9 @@ add_vvm_device_unit_test(test_halo_exchange ${TEST_DIR}/configs/2dbubble.json 2)
 add_reduced_halo_tests(nx1 1 32 2)
 add_reduced_halo_tests(ny1 32 1 2)
 
+add_vvm_device_unit_test(test_cartesian_terrain_masks ${TEST_DIR}/configs/2dbubble.json 2)
+target_link_libraries(test_cartesian_terrain_masks PRIVATE vvm_initializer)
+
 vvm_add_test_executable(test_p3_multistage_history
     LIBRARIES vvm_dynamics vvm_core vvm_io vvm_utils Kokkos::kokkos MPI::MPI_CXX)
 add_test(NAME test_p3_multistage_history_r1

@@ -1131,13 +1131,12 @@ Initializer::initialize_topo() const {
         });
     halo_exchanger_.exchange_halos(state_.get_field<3>("ITYPEW"));
 
-    Kokkos::parallel_for("assign_ITYPE",
+    // Compute owned faces from both cells since halo exchange only copies from the owner.
+    Kokkos::parallel_for("assign_owned_ITYPE",
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, h, h}, {nz - h, ny - h, nx - h}),
         KOKKOS_LAMBDA(const int k, const int j, const int i) {
-            if (ITYPEW(k, j, i) == 0) {
-                ITYPEU(k, j, i - 1) = real(0);
-                ITYPEV(k, j - 1, i) = real(0);
-            }
+            ITYPEU(k, j, i) = ITYPEW(k, j, i) * ITYPEW(k, j, i + 1);
+            ITYPEV(k, j, i) = ITYPEW(k, j, i) * ITYPEW(k, j + 1, i);
         });
     halo_exchanger_.exchange_halos(state_.get_field<3>("ITYPEU"));
     halo_exchanger_.exchange_halos(state_.get_field<3>("ITYPEV"));
