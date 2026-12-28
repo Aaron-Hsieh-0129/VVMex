@@ -248,61 +248,9 @@ create_observer(const Timesteps& ts,
     return obsm >> obssd >> obsgbx >> obs5 >> obs4 >> obs3 >> obs2 >> obs1 >> obs0;
 }
 
-/* Condensate mass sum(m * xi) that falls through the bottom face of each local
-gridbox. CLEO's own precipitation monitor only reaches the zarr. */
-struct BottomFluxMonitor {
-    Kokkos::View<double*> d_mass;
-
-    void
-    reset_monitor() const {}
-
-    KOKKOS_FUNCTION
-    void
-    before_timestepping(const TeamMember&, const viewd_constsupers) const {}
-
-    KOKKOS_FUNCTION
-    void
-    monitor_condensation(const TeamMember&, const double) const {}
-
-    KOKKOS_FUNCTION
-    void
-    monitor_microphysics(const TeamMember&, const viewd_constsupers) const {}
-
-    void
-    monitor_motion(const auto, const auto) const {}
-
-    // Called before the drop's gridbox index is updated; league_rank() is the box it leaves.
-    KOKKOS_FUNCTION
-    void
-    monitor_precipitation(const TeamMember& team_member,
-        const unsigned int gbxindex,
-        const auto& gbxmaps,
-        Superdrop& drop) const {
-        if (drop.get_coord3() < gbxmaps.coord3bounds(gbxindex).first) {
-            Kokkos::atomic_add(&d_mass(team_member.league_rank()),
-                drop.condensate_mass() * static_cast<double>(drop.get_xi()));
-        }
-    }
-};
-
-// Never observes; only puts BottomFluxMonitor into the monitor chain.
-struct BottomFluxObserver {
-    BottomFluxMonitor mo;
-
-    void
-    before_timestepping(const viewd_constgbx, const subviewd_constsupers) const {}
-    void
-    after_timestepping() const {}
-    unsigned int
-    next_obs(const unsigned int) const {
-        return LIMITVALUES::uintmax;
-    }
-    bool
-    on_step(const unsigned int) const {
-        return false;
-    }
-    void
-    at_start_step(const unsigned int, const viewd_constgbx, const subviewd_constsupers) const {}
+// Never observes; only puts MonitorPrecipitation into the monitor chain.
+struct BottomFluxObserver : NullObserver {
+    MonitorPrecipitation mo;
     SDMMonitor auto
     get_sdmmonitor() const {
         return mo;
@@ -380,8 +328,7 @@ struct CleoState {
     const size_t total_supers;
     SupersInDomain allsupers;
     dualview_gbx gbxs;
-    // Before sdm: the observer chain keeps a copy of the view.
-    Kokkos::View<double*> bottom_mass;
+    const MonitorPrecipitation bottom_precip;
     std::unique_ptr<SdmRunner> sdm;
 
     const size_t lnz, lnx, lny, halo;
@@ -391,7 +338,6 @@ struct CleoState {
 
     // Haze < cloud_min_radius <= cloud < rain_min_radius <= rain
     const double cloud_min_radius_um, rain_min_radius_um;
-    const double cell_area_m2;
     // Per local gridbox: qc, qr, nc, nr, then sum(xi r^3), sum(xi r^2) for cloud and rain
     Kokkos::View<double**> moments;
 
@@ -411,10 +357,11 @@ struct CleoState {
               InitAllSupersFromBinary(
                   total_supers, config.get_value<std::string>(key("init_supers_path")), 3),
               gbxmaps,
-              config.get_value<double>(key("superdroplets.rank_capacity_factor"), 1.5))),
+          config.get_value<double>(key("superdroplets.rank_capacity_factor"), 1.5))),
           gbxs(create_gbxs(
               gbxmaps, InitGbxsNull(gbxmaps.get_local_ngridboxes_hostcopy()), allsupers)),
-          bottom_mass("cleo_bottom_mass", gbxmaps.get_local_ngridboxes_hostcopy()),
+          
+          bottom_precip(gbxmaps.get_local_ngridboxes_hostcopy()),
           sdm(erase_sdm(SDMMethods(ts.get_couplstep(),
               gbxmaps,
               create_microphysics(ts, config),
@@ -424,13 +371,12 @@ struct CleoState {
                   store,
                   zarr_maxchunk(grid),
                   gbxmaps.get_local_ngridboxes_hostcopy()) >>
-                  BottomFluxObserver{BottomFluxMonitor{bottom_mass}}))),
+                  BottomFluxObserver{{}, bottom_precip}))),
           lnz(grid.get_local_physical_points_z()), lnx(grid.get_local_physical_points_x()),
           lny(grid.get_local_physical_points_y()), halo(grid.get_halo_cells()),
           average_over_y(config.get_value(key("average_over_y"), false)),
           cloud_min_radius_um(config.get_value(key("diagnostics.cloud_min_radius_um"), 1.0)),
           rain_min_radius_um(config.get_value(key("diagnostics.rain_min_radius_um"), 40.0)),
-          cell_area_m2(static_cast<double>(grid.get_dx()) * static_cast<double>(grid.get_dy())),
           moments("cleo_hydrometeor_moments", lnz * lnx * lny, 8) {
         dataset.set_decomposition(gbxmaps.get_domain_decomposition());
         dataset.set_max_superdroplets(total_supers);
@@ -631,9 +577,9 @@ struct CleoState {
     collect_surface_precip(Core::State& state, const double interval_s) {
         const auto nz = lnz, nx = lnx, ny = lny, h = halo;
         const bool average_y = average_over_y;
-        const double to_flux = dlc::MASS0 / (cell_area_m2 * interval_s);
+        const double to_flux = dlc::Rho_l * dlc::MASS0 / (dlc::COORD0 * dlc::COORD0 * interval_s);
 
-        const auto mass = bottom_mass;
+        const auto depth = bottom_precip.d_data;
         auto flux = state.get_field<2>("precip_liq_surf_flux").get_mutable_device_data();
         auto acc = state.get_field<2>("precip_liq_surf_mass").get_mutable_device_data();
         Kokkos::parallel_for("cleo_surface_precip",
@@ -641,7 +587,7 @@ struct CleoState {
             KOKKOS_LAMBDA(const size_t i) {
                 const auto ia = h + i;
                 const auto surface_flux = [&](const size_t j) {
-                    return mass(nz * (i + nx * j)) * to_flux;
+                    return depth(nz * (i + nx * j)) * to_flux;
                 };
                 double sum = 0.0;
                 if (average_y) {
@@ -656,7 +602,7 @@ struct CleoState {
                     acc(h + j, ia) += f * interval_s;
                 }
             });
-        Kokkos::deep_copy(bottom_mass, 0.0);
+            bottom_precip.reset_monitor();
     }
 
     // precip_liq_surf_mass [kg m-2] -> mean rate over interval_s
@@ -688,7 +634,7 @@ struct VVM_CLEO_Interface::Impl {
     const double output_interval_s;
     double next_output_s = -1.0;
     double precip_window_s = 0.0;
-    bool need_reset_precip = false;
+    bool need_reset_precip = false; // TODO
 
     Impl(const Utils::ConfigurationManager& config,
         const Core::Grid& grid,
