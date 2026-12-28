@@ -18,9 +18,19 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
     const int gx = grid.get_global_points_x();
     const int gy = grid.get_global_points_y();
 
+    const bool bounded =
+        grid.horizontal_specification().topology.q2 == Core::HorizontalEdgeTopology::Bounded;
+    const auto row = [=](int y) {
+        if (!bounded) {
+            return (y + gy) % gy;
+        }
+        return y < 0 ? -1 - y : (y >= gy ? 2 * gy - 1 - y : y);
+    };
+
     // Steps rise across both periodic seams and internal partitions.
     const auto height = [=](int x, int y) {
-        const int level = (x % 4 == 0 ? 1 : 0) + (y % 4 == 0 ? 2 : 0);
+        const int step = bounded && (y == 1 || y == gy - 2) ? 4 : (y % 4 == 0 ? 2 : 0);
+        const int level = (x % 4 == 0 ? 1 : 0) + step;
         return level == 0 ? 0 : h - 1 + level;
     };
     auto& terrain = state.get_field<2>("topo");
@@ -32,7 +42,11 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
     }
     Kokkos::deep_copy(terrain.get_mutable_device_data(), z);
     halo.exchange_halos(terrain);
+    if (bounded) {
+        Core::Boundary::HorizontalBoundaryStencils(grid).fill_centered_q2_neumann_halos(terrain);
+    }
     init.initialize_topo();
+    init.finalize_mapped_terrain_masks();
 
     const auto w = state.get_field<3>("ITYPEW").get_host_data();
     const auto u = state.get_field<3>("ITYPEU").get_host_data();
@@ -43,10 +57,10 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
     for (int j = 0; j < ny; ++j) {
         for (int i = 0; i < nx; ++i) {
             const int x = (x0 + i - h + gx) % gx;
-            const int y = (y0 + j - h + gy) % gy;
+            const int y = row(y0 + j - h);
             const int here = height(x, y);
             const int east = height((x + 1) % gx, y);
-            const int north = height(x, (y + 1) % gy);
+            const int north = height(x, row(y0 + j - h + 1));
             if (i >= h && i < nx - h && j >= h && j < ny - h) {
                 bad[3] += zu(j, i) != (east > here ? east : 0);
                 bad[4] += zv(j, i) != (north > here ? north : 0);
@@ -65,6 +79,31 @@ check_faces(Core::State& state, const Core::Grid& grid, Core::Initializer& init,
     }
     return bad != std::array<int, 5>{};
 }
+
+int
+check_reapplied_terrain(Core::State& state, const Core::Grid& grid, Core::Initializer& init) {
+    init.initialize_state();
+    const auto topo = state.get_field<2>("topo").get_host_data();
+    const auto w = state.get_field<3>("ITYPEW").get_host_data();
+    const int h = grid.get_halo_cells();
+    const auto p = state.get_field<1>("pbar").get_host_data();
+    const auto pu = state.get_field<1>("pbar_up").get_host_data();
+    int bad = pu(h - 1) != p(h - 1);
+    for (int j = h; j < grid.get_local_total_points_y() - h; ++j) {
+        for (int i = h; i < grid.get_local_total_points_x() - h; ++i) {
+            int k = h;
+            while (k < grid.get_local_total_points_z() - h && !w(k, j, i)) {
+                ++k;
+            }
+            bad += topo(j, i) + 1 != k;
+        }
+    }
+    MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_INT, MPI_SUM, grid.get_comm());
+    if (grid.get_mpi_rank() == 0) {
+        std::printf("Terrain mismatches after reapplying spatial fields: %d\n", bad);
+    }
+    return bad != 0;
+}
 } // namespace
 
 int
@@ -75,9 +114,9 @@ main(int argc, char** argv) {
     }
     MPI_Init(&argc, &argv);
     Kokkos::initialize(Kokkos::InitializationSettings().set_device_id(0));
-    int result;
-    {
-        VVM::Utils::ConfigurationManager config(argv[1]);
+    int result = 0;
+    for (int arg = 1; arg < argc; ++arg) {
+        VVM::Utils::ConfigurationManager config(argv[arg]);
         VVM::Core::Grid grid(config, MPI_COMM_WORLD);
         VVM::Core::Parameters params(config, grid);
 #if defined(ENABLE_NCCL)
@@ -98,7 +137,12 @@ main(int argc, char** argv) {
         VVM::Core::HaloExchanger halo(grid);
 #endif
         VVM::Core::Initializer init(config, grid, params, state, halo);
-        result = check_faces(state, grid, init, halo);
+        if (config.get_value<bool>("initial_conditions.reapply_spatial_initial_conditions", false)) {
+            result |= check_reapplied_terrain(state, grid, init);
+        }
+        else {
+            result |= check_faces(state, grid, init, halo);
+        }
 #if defined(ENABLE_NCCL)
         ncclCommDestroy(comm);
 #endif

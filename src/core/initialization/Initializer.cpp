@@ -118,6 +118,8 @@ Initializer::Initializer(const Utils::ConfigurationManager& config,
     // TODO: Initialize vorticity after loading velocity field
 }
 
+Initializer::~Initializer() = default;
+
 void
 Initializer::initialize_state() const {
     canonical_horizontal_vorticity_initialized_ = false;
@@ -144,7 +146,7 @@ Initializer::initialize_state() const {
     // read reapplies spatial fields after the generic prognostic initialization.
     if (pnetcdf_reader_ &&
         config_.get_value<bool>("initial_conditions.reapply_spatial_initial_conditions", false)) {
-        pnetcdf_reader_->read_and_initialize(state_);
+        pnetcdf_reader_->read_fields(state_, /*preserve_terrain=*/true);
         const auto fields = config_.get_value<std::vector<std::string>>(
             "netcdf_reader.variables_to_read.3d", std::vector<std::string>{});
         if (!config_.has_key("netcdf_reader.variables_to_read.3d") ||
@@ -339,20 +341,6 @@ Initializer::initialize_case_terrain() const {
             // Preserve exactly the original grid-index terrain; do not generate,
             // rescale or convert it a second time.
             const auto terrain = state_.get_field<2>("topo").get_host_data();
-            int local_invalid = 0, invalid = 0;
-            for (int j = h; j < ny - h; ++j) {
-                for (int i = h; i < nx - h; ++i) {
-                    if (!valid_rll_terrain_index(terrain(j, i), h, nz)) {
-                        local_invalid = 1;
-                    }
-                }
-            }
-            MPI_Allreduce(&local_invalid, &invalid, 1, MPI_INT, MPI_MAX, grid_.get_comm());
-            if (invalid) {
-                throw std::runtime_error(
-                    "RLL NetCDF topo must contain finite, nonnegative integer grid indices below "
-                    "the lid; metre-valued heights are not supported.");
-            }
             state_.add_field<2>("rll_terrain_height",
                 {ny, nx},
                 {GridStaggering::Centered, "m", "height of spatial-input terrain on model levels"});
@@ -767,11 +755,26 @@ Initializer::finalize_mapped_terrain_masks() const {
         boundary->fill_centered_q2_neumann_halos(state_.get_field<2>("topo"));
     }
 
-    for (const char* name : {"ITYPEU", "ITYPEV", "ITYPEW"}) {
-        halo_exchanger_.exchange_halos(state_.get_field<3>(name));
-        if (boundary) {
-            boundary->fill_centered_q2_neumann_halos(state_.get_field<3>(name));
-        }
+    halo_exchanger_.exchange_halos(state_.get_field<3>("ITYPEU"));
+    halo_exchanger_.exchange_halos(state_.get_field<3>("ITYPEV"));
+    if (boundary) {
+        boundary->fill_centered_q2_neumann_halos(state_.get_field<3>("ITYPEU"));
+
+        // The south wall is a V halo face; the north wall is already owned.
+        const bool south = grid_.get_local_physical_start_y() == 0;
+        const bool north = grid_.get_local_physical_end_y() == grid_.get_global_points_y() - 1;
+        Kokkos::parallel_for("RLLTerrainWallFaceMasks",
+            Kokkos::MDRangePolicy<Kokkos::Rank<3>>({0, 0, 0}, {nz, h, nx}),
+            KOKKOS_LAMBDA(int k, int d, int i) {
+                if (south) {
+                    const int j = h - 1 - d;
+                    mask_v(k, j, i) = mask_w(k, j, i) * mask_w(k, j + 1, i);
+                }
+                if (north) {
+                    const int j = ny - h - 1 - d;
+                    mask_v(k, ny - h + d, i) = mask_w(k, j, i) * mask_w(k, j - 1, i);
+                }
+            });
     }
 }
 
@@ -1093,7 +1096,6 @@ Initializer::initialize_topo() const {
     auto& ITYPEU = state_.get_field<3>("ITYPEU").get_mutable_device_data();
     auto& ITYPEV = state_.get_field<3>("ITYPEV").get_mutable_device_data();
     auto& ITYPEW = state_.get_field<3>("ITYPEW").get_mutable_device_data();
-    auto topo_h = state_.get_field<2>("topo").get_host_data();
 
     const int h = grid_.get_halo_cells();
     const int nz = grid_.get_local_total_points_z();
@@ -1366,17 +1368,17 @@ Initializer::assign_vars() const {
     auto& pbar_up = state_.get_field<1>("pbar_up").get_mutable_device_data();
     auto& dpbar_mid = state_.get_field<1>("dpbar_mid").get_mutable_device_data();
     Kokkos::parallel_for("assign_pbar_up",
-        Kokkos::RangePolicy<>(1, nz - 1),
+        Kokkos::RangePolicy<>(h - 1, nz - 1),
         KOKKOS_LAMBDA(const int k) {
-            if (k == 1) {
+            if (k == h - 1) {
                 pbar_up(k) = pbar(k);
             }
             else {
                 pbar_up(k) = real(0.5) * (pbar(k) + pbar(k + 1));
             }
         });
-    Kokkos::parallel_for("assign_pbar_up",
-        Kokkos::RangePolicy<>(2, nz),
+    Kokkos::parallel_for("assign_dpbar_mid",
+        Kokkos::RangePolicy<>(h, nz - h),
         KOKKOS_LAMBDA(const int k) {
             dpbar_mid(k) = -(pbar_up(k) - pbar_up(k - 1)); // make it positive
         });

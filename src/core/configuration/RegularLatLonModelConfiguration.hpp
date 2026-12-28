@@ -37,7 +37,7 @@ is_rll_profile_atmosphere(const Utils::ConfigurationManager& config) {
 }
 
 inline bool
-valid_rll_terrain_index(double level, int halo, int total_nz) {
+valid_terrain_index(double level, int halo, int total_nz) {
     // Same index convention as Cartesian input: zero means flat; nonzero
     // values are absolute vertical indices, not elevations in metres.
     return std::isfinite(level) && level >= 0. && level == std::floor(level) &&

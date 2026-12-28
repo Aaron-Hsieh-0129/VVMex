@@ -12,6 +12,9 @@
 #include "io/Reader.hpp"
 
 namespace VVM {
+namespace IO {
+class PnetcdfReader;
+}
 namespace Core {
 
 class Initializer {
@@ -22,6 +25,7 @@ public:
         State& state,
         HaloExchanger& halo_exchanger);
 
+    ~Initializer();
     void initialize_state() const;
     bool
     has_canonical_horizontal_vorticity() const {
@@ -62,7 +66,7 @@ private:
     void broadcast_restart_metadata(Utils::RestartFileMetadata& metadata) const;
 
     std::unique_ptr<VVM::IO::Reader> reader_;
-    std::unique_ptr<VVM::IO::Reader> pnetcdf_reader_;
+    std::unique_ptr<VVM::IO::PnetcdfReader> pnetcdf_reader_;
     std::unique_ptr<VVM::IO::Reader> restart_reader_;
 
     const Utils::ConfigurationManager& config_;

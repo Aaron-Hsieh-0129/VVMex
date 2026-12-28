@@ -32,6 +32,8 @@ public:
 
     void read_and_initialize(VVM::Core::State& state) override;
 
+    void read_fields(VVM::Core::State& state, bool preserve_terrain);
+
     // Restart clock stored in the file. NetCDF restart sources are produced
     // outside this model, so only unambiguous metadata is accepted -- see
     // io/netcdf/PnetcdfRestartMetadata.hpp. Collective: call it on every rank.

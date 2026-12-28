@@ -476,16 +476,23 @@ run_tests() {
     spatial["initial_conditions"]["rll_mountain"]["terrain_source"] = "unknown";
     check_validation(directory, "rll_spatial_unknown_source", spatial, 1, false, "terrain_source");
     for (double value : {-1., .5, 1000., std::numeric_limits<double>::quiet_NaN()}) {
-        if (VVM::Core::valid_rll_terrain_index(value, 2, 103)) {
+        if (VVM::Core::valid_terrain_index(value, 2, 103)) {
             ++failures;
             std::fprintf(stderr, "FAIL: invalid spatial terrain index accepted.\n");
         }
     }
     for (double value : {0., 1., 21.}) {
-        if (!VVM::Core::valid_rll_terrain_index(value, 2, 103)) {
+        if (!VVM::Core::valid_terrain_index(value, 2, 103)) {
             ++failures;
             std::fprintf(stderr, "FAIL: valid spatial terrain index rejected.\n");
         }
+    }
+    if (VVM::Core::valid_terrain_index(1., 3, 39) ||
+        !VVM::Core::valid_terrain_index(2., 3, 39) ||
+        !VVM::Core::valid_terrain_index(30., 3, 39) ||
+        VVM::Core::valid_terrain_index(31., 3, 39)) {
+        ++failures;
+        std::fprintf(stderr, "FAIL: terrain bounds for three halo layers.\n");
     }
     bad = moist;
     bad["netcdf_reader"]["variables_to_read"]["3d"] = Json::array({"th"});

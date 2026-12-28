@@ -509,7 +509,18 @@ add_vvm_device_unit_test(test_halo_exchange ${TEST_DIR}/configs/2dbubble.json 2)
 add_reduced_halo_tests(nx1 1 32 2)
 add_reduced_halo_tests(ny1 32 1 2)
 
-add_vvm_device_unit_test(test_cartesian_terrain_masks ${TEST_DIR}/configs/2dbubble.json 2)
+file(READ ${TEST_DIR}/configs/rll_mountain.json TERRAIN_RLL)
+string(JSON TERRAIN_RLL SET "${TERRAIN_RLL}" grid horizontal n_halo_cells 3)
+file(READ ${TEST_DIR}/configs/2dbubble.json TERRAIN_REAPPLY)
+string(JSON TERRAIN_REAPPLY SET "${TERRAIN_REAPPLY}" grid n_halo_cells 3)
+string(JSON TERRAIN_REAPPLY SET "${TERRAIN_REAPPLY}" initial_conditions reapply_spatial_initial_conditions true)
+string(JSON TERRAIN_REAPPLY SET "${TERRAIN_REAPPLY}" netcdf_reader variables_to_read 2d "[\"topo\",\"Tg\"]")
+set(TERRAIN_TEST_DIR ${CMAKE_BINARY_DIR}/test_configs)
+file(WRITE ${TERRAIN_TEST_DIR}/terrain_rll_h3.json "${TERRAIN_RLL}")
+file(WRITE ${TERRAIN_TEST_DIR}/terrain_reapply.json "${TERRAIN_REAPPLY}")
+set(TERRAIN_CONFIGS ${TEST_DIR}/configs/2dbubble.json ${TEST_DIR}/configs/rll_mountain.json
+    ${TERRAIN_TEST_DIR}/terrain_rll_h3.json ${TERRAIN_TEST_DIR}/terrain_reapply.json)
+add_vvm_device_unit_test(test_cartesian_terrain_masks "${TERRAIN_CONFIGS}" 2)
 target_link_libraries(test_cartesian_terrain_masks PRIVATE vvm_initializer)
 
 vvm_add_test_executable(test_p3_multistage_history

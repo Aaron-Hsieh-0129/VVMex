@@ -243,17 +243,26 @@ PnetcdfReader::read_variable_2d(
         {static_cast<MPI_Offset>(grid_.get_global_points_y()),
             static_cast<MPI_Offset>(grid_.get_global_points_x())});
 
-    if (var_name == "topo" && Core::is_rll_spatial_terrain(config_)) {
+    if (var_name == "topo") {
+        const bool rll = Core::is_rll_spatial_terrain(config_);
         MPI_Offset length = 0;
-        if (ncmpi_inq_attlen(ncid, varid, "units", &length) != NC_NOERR || length != 4) {
-            throw std::runtime_error(
-                "RLL spatial topo requires units='grid', not metre-valued elevation.");
+        const int status = ncmpi_inq_attlen(ncid, varid, "units", &length);
+        // Older Cartesian files use "index" or omit the units attribute.
+        if (status != NC_ENOTATT) {
+            check_ncmpi_error(status, "Read terrain units");
         }
-        char units[4];
-        check_ncmpi_error(ncmpi_get_att_text(ncid, varid, "units", units), "Read terrain units");
-        if (std::string(units, 4) != "grid") {
-            throw std::runtime_error(
-                "RLL spatial topo requires units='grid', not metre-valued elevation.");
+        if (rll || status != NC_ENOTATT) {
+            const char* message = rll ? "RLL spatial topo requires units='grid'."
+                                      : "Cartesian topo requires units='grid' or 'index'.";
+            if (length != 4 && length != 5) {
+                throw std::runtime_error(message);
+            }
+            char units[5];
+            check_ncmpi_error(ncmpi_get_att_text(ncid, varid, "units", units), "Read terrain units");
+            const std::string value(units, length);
+            if (value != "grid" && (rll || value != "index")) {
+                throw std::runtime_error(message);
+            }
         }
     }
 
@@ -281,6 +290,19 @@ PnetcdfReader::read_variable_2d(
     auto field_view_host = Kokkos::create_mirror_view(field_view_dev);
 
     const int h = grid_.get_halo_cells();
+    if (var_name == "topo") {
+        const int nz = grid_.get_local_total_points_z();
+        const int local_invalid = std::any_of(host_buffer.begin(), host_buffer.end(),
+            [=](Real level) { return !Core::valid_terrain_index(level, h, nz); });
+        int invalid = 0;
+        MPI_Allreduce(&local_invalid, &invalid, 1, MPI_INT, MPI_MAX, comm_);
+        if (invalid) {
+            throw std::runtime_error("NetCDF topo must contain finite integer grid indices "
+                                     "equal to zero or in [" +
+                                     std::to_string(h - 1) + ", " +
+                                     std::to_string(nz - 2 * h - 3) + "].");
+        }
+    }
     const int ny_in = static_cast<int>(count[0]);
     const int nx_in = static_cast<int>(count[1]);
 
@@ -449,6 +471,11 @@ PnetcdfReader::read_restart_metadata() {
 
 void
 PnetcdfReader::read_and_initialize(VVM::Core::State& state) {
+    read_fields(state, /*preserve_terrain=*/false);
+}
+
+void
+PnetcdfReader::read_fields(VVM::Core::State& state, bool preserve_terrain) {
     if (rank_ == 0) {
         std::cout << "PnetcdfReader: Initializing state from NetCDF file: " << source_file_
                   << std::endl;
@@ -544,6 +571,10 @@ PnetcdfReader::read_and_initialize(VVM::Core::State& state) {
         for (const auto& source_name : state.get_tracer_source_names()) {
             append_unique(vars_3d, source_name);
         }
+    }
+
+    if (preserve_terrain) {
+        vars_2d.erase(std::remove(vars_2d.begin(), vars_2d.end(), "topo"), vars_2d.end());
     }
 
     // Initial-condition reads always include enabled tracers. Restart reads add

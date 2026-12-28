@@ -19,6 +19,11 @@ using Int = scream::Int;
 using PC = scream::physics::Constants<RadReal>;
 using CO = scream::ColumnOps<DefaultDevice, RadReal>;
 
+KOKKOS_INLINE_FUNCTION
+int terrain_dummy_layers(int hx, int halo) {
+    return hx - (halo - 1);
+}
+
 bool is_leap_year(int year) {
     return (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0);
 }
@@ -540,7 +545,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
                 int iy = col_idx / nx;
 
                 int hx = topo(iy + h, ix + h);
-                int num_dummy = hx - 1;
+                const int num_dummy = terrain_dummy_layers(hx, h);
 
                 Real p_toa_real = pbar_up(h + nz - 1);
                 Real p_top = 1.01;
@@ -689,7 +694,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
 
                         vmr_view(i, 0) = (mwdry / mwh2o) * 1e-6;
 
-                        int num_dummy = hx - 1;
+                        const int num_dummy = terrain_dummy_layers(hx, h);
                         for (int k = 1; k < nlay; ++k) {
                             if (k <= num_dummy) {
                                 int k_vvm_top = h + nz - 1;
@@ -725,7 +730,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
                             int ix = col_idx % nx;
                             int iy = col_idx / nx;
                             int hx = topo(iy + h, ix + h);
-                            int num_dummy = hx - 1;
+                            const int num_dummy = terrain_dummy_layers(hx, h);
 
                             for (int k = 0; k < nlay; ++k) {
                                 if (k == 0) {
@@ -749,7 +754,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
                             int ix = col_idx % nx;
                             int iy = col_idx / nx;
                             int hx = topo(iy + h, ix + h);
-                            int num_dummy = hx - 1;
+                            const int num_dummy = terrain_dummy_layers(hx, h);
 
                             for (int k = 0; k < nlay; ++k) {
                                 if (k == 0) {
@@ -856,7 +861,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
             int iy = col_idx / nx;
 
             int hx = h_topo(iy + h, ix + h);
-            int num_dummy = hx - 1;
+            const int num_dummy = terrain_dummy_layers(hx, h);
 
             if (ix == 641 && iy == 63) {
                 std::cout << "\nVVM_RRTMGP_LAND_ANOMALY_DIAG"
@@ -868,7 +873,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
                           << " ih2o=" << ih2o
                           << "\n";
 
-                for (int kv = h + hx - 1; kv <= h + hx + 3; ++kv) {
+                for (int kv = hx + 1; kv <= hx + 5; ++kv) {
                     if (kv > h + nz - 1) continue;
 
                     int kr = h + nz - kv + num_dummy;
@@ -955,7 +960,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
                 int iy = col_idx / nx;
 
                 int hx = topo(iy + h, ix + h); 
-                int num_dummy = hx - 1;
+                const int num_dummy = terrain_dummy_layers(hx, h);
 
                 swdn_sfc(iy + h, ix + h) = static_cast<VVMReal>(buffer.sw_flux_dn_k(i, nz + 1));
                 swup_sfc(iy + h, ix + h) = static_cast<VVMReal>(buffer.sw_flux_up_k(i, nz + 1));
@@ -968,7 +973,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
                 lwdn_toa(iy + h, ix + h) = static_cast<VVMReal>(buffer.lw_flux_dn_k(i, 0));
 
                 for (int k_vvm = h; k_vvm <= h + nz - 1; ++k_vvm) {
-                    if (k_vvm < h + hx - 1) {
+                    if (k_vvm <= hx) {
                         sw_heating(k_vvm, iy + h, ix + h) = VVMReal(0.0);
                         lw_heating(k_vvm, iy + h, ix + h) = VVMReal(0.0);
                         net_heating(k_vvm, iy + h, ix + h) = VVMReal(0.0);
@@ -983,7 +988,7 @@ void RRTMGPRadiation::run(VVM::Core::State& state, const double dt) {
                 }
 
                 for (int k_vvm = h - 1; k_vvm <= h + nz - 1; ++k_vvm) {
-                    if (k_vvm < h + hx - 2) {
+                    if (k_vvm < hx) {
                         net_sw_flux(k_vvm, iy+h, ix+h) = VVMReal(0.0);
                         net_lw_flux(k_vvm, iy+h, ix+h) = VVMReal(0.0);
                         swdn(k_vvm, iy+h, ix+h) = VVMReal(0.0);
