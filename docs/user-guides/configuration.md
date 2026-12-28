@@ -47,7 +47,7 @@ The full `submit.py` option list is in [Job submission](job-submission.md#full-o
 Most experiments follow the same editing order:
 
 1. Set the grid and time controls (`grid`, `simulation`).
-2. Choose the sounding profile and spatial NetCDF inputs (`initial_conditions`, `netcdf_reader`).
+2. Choose the input type and files under `initial_conditions`.
 3. Choose restart behavior, if any (`restart`).
 4. Choose output engine, fields, and subdomain (`output`).
 5. Enable dynamics forcings and tendency terms (`dynamics`).
@@ -191,10 +191,10 @@ Copy and edit this starter grid:
 | `total_time_s` | real | *required* | Nonnegative end time in elapsed simulation seconds, including time before a restart. |
 | `dt_s` | real | *required* | Fixed time step in seconds, or the maximum step when variable stepping is enabled. Several physics frequencies must be divisible by this value. |
 | `variable_dt.enable` | boolean | off | Set to `true` to adjust the step using the global CFL estimate. Required if the `variable_dt` block is present. |
-| `variable_dt.cfl_target` | real | `0.6` | Target Courant number in (0, 1]. Ignored when disabled. |
+| `variable_dt.cfl_target` | real | `0.5` | Target Courant number in (0, 1]. Ignored when disabled. |
 | `variable_dt.max_step_increase_pct` | real | omitted | Set a percentage in (0, 100] to enable gradual growth and the explicit diffusion check. Omit for halving and doubling. |
 | `output_interval_s` | real | *required* | Positive output cadence in simulated seconds. With `dt_s: 1.0` and `output_interval_s: 600.0` you get one output every 600 model steps. |
-| `idealized_test` | string | `"none"` | Selects initialization and, for the dynamics benchmarks, whether to diagnose winds. |
+| `idealized_test` | string | `"none"` | Legacy selector for the cases below. Omit when using `initial_conditions.type`. |
 
 | Mode | Inputs |
 | --- | --- |
@@ -211,13 +211,12 @@ Copy and edit these small-run values:
   "simulation": {
     "total_time_s": 1500.0,
     "dt_s": 1.0,
-    "output_interval_s": 50.0,
-    "idealized_test": "none"
+    "output_interval_s": 50.0
   }
 }
 ```
 
-### Variable time step for RLL runs
+### Variable time step for Cartesian and RLL runs
 
 With these settings the model can select 4, 2, 1, 0.5 or 0.25 seconds.
 Set `enable` to `false` to keep the step fixed at 4 seconds.
@@ -230,35 +229,122 @@ Set `enable` to `false` to keep the step fixed at 4 seconds.
     "dt_s": 4,
     "variable_dt": {
       "enable": true,
-      "cfl_target": 0.6
+      "cfl_target": 0.5
     }
   }
 }
 ```
 
+The default target is 0.5 when variable stepping is enabled. The controller
+uses the global maximum of the local Courant sum over active directions.
+Cartesian runs use `dx` and `dy`. RLL runs use the local zonal and meridional
+distances. Both use the local vertical spacing.
+
 Use whole seconds for `dt_s` and multiples of it for the output interval and end time.
-Leave the vertical velocity sponge off. If even `dt_s / 16` exceeds the CFL
-target, the run stops. The startup log shows the selected mode and step size.
+Set `vertical_velocity_profile` to `none` or `implicit_w`. With `implicit_w`,
+set `vertical_velocity_rate_s_inv` to keep the damping rate fixed when changing
+`dt_s`. Both wind recovery and the vorticity update use the actual substep
+duration. If even `dt_s / 16` exceeds the CFL target, the run stops.
+The startup log shows the selected mode and step size.
 The `variable_dt` block takes precedence over the legacy `simulation.cfl_target`
 key. Without either setting, the step stays fixed.
 
 For gradual recovery, add `"max_step_increase_pct": 5` inside `variable_dt`.
 Each step can grow by at most 5% and can shrink immediately. The controller
 lands on output and physics times. Radiation and surface coefficients
-start at time zero in all stepping modes. With gradual recovery, P3 and Noah,
-the first step diagnoses surface fluxes without advancing the soil. Each
-completed surface interval then advances Noah once using the time-weighted
-rain and ice flux. The next interval uses the updated fluxes.
+start at time zero in all stepping modes. Noah advances at the start of each
+surface interval, including the first step. The atmosphere uses the resulting
+fluxes throughout that interval. Noah uses the previous interval’s time-weighted
+P3 rain and snow rates, with zero precipitation on a cold start or without P3.
 
 With turbulence enabled, the controller also limits the estimated explicit
 diffusion number to 0.9 using the mesh and density bound and the largest
-Km or Kh. It uses the initial winds for the first estimate and the last
+of `RKM`, `RKH`, `RKZ` and `RKQ`. It uses the initial winds for the first estimate and the last
 computed coefficients thereafter. Keep `physics.turbulence.coefficient_cap`
 enabled for protection against increases within the current step.
 
 ## `initial_conditions`
 
-The one-dimensional sounding/profile and optional initial perturbations.
+Choose one input type under `initial_conditions`. The grid still determines
+the geometry. Omit `simulation.idealized_test`, `initial_conditions.format`,
+legacy case blocks and `netcdf_reader` when specifying `type`. Existing JSON
+files without `type` keep their original reader settings and defaults.
+
+### One spatial file
+
+For a bounded regular latitude-longitude (RLL) grid, use a single model-grid
+NetCDF file. An ERA5 file must already have been converted to the VVMex grid.
+
+```json
+{
+  "initial_conditions": {
+    "type": "spatial",
+    "source_file": "era5.nc"
+  }
+}
+```
+
+The file supplies the reference profiles `thbar` and `qvbar`, terrain `topo`
+in grid indices, and staggered atmospheric fields `th`, `qv`, `u`, `v` and `w`.
+The model diagnoses vorticity from the input winds. It reads `psi`, `chi`
+and `chinm1` when present. With P3 enabled it also reads available hydrometeor
+fields. Missing `nc` and `ni` are derived independently on cold start.
+A supplied zero counts as data.
+
+### Sounding and surface
+
+```json
+{
+  "initial_conditions": {
+    "type": "profile",
+    "source_file": "./rundata/initial_conditions/profiles/default_cases/RCEMIP_VVM_300k_init.txt",
+    "surface_file": "./rundata/initial_conditions/spatial/default_cases/rcemip.nc"
+  }
+}
+```
+
+This Cartesian example uses the RCEMIP grid. `tools/generate_init_nc.py` writes
+the surface file for profile cases. It cannot generate the 3-D atmosphere.
+For an RLL aquaplanet, use
+a matching surface grid. The RLL profile path starts with zero zonal flow
+and no jet perturbation. Cartesian profiles retain the sounding winds.
+For prescribed Cartesian flow benchmarks, set `dynamics.test` to
+`advection_u`, `advection_v`, `advection_w`, `stretching` or `twisting`.
+Only these tests disable wind recovery.
+
+Both file-based types read `topo` from the same file as the surface fields.
+Set `"terrain": "flat"` to skip it. A flat profile may omit `surface_file`
+when surface physics is disabled. RLL coordinates come from the grid.
+Enabled physics selects additional surface fields. `Tg_source` defaults to
+`netcdf` with surface physics and `atmosphere` otherwise. For exact field
+selection, move the entire legacy `variables_to_read` object and `Tg_source`
+under `initial_conditions`. Keep the original inputs available on restart.
+The separate `restart` block still identifies the checkpoint.
+
+### Analytic cases
+
+```json
+{
+  "initial_conditions": {
+    "type": "analytic",
+    "case": "gaussian_mountain",
+    "source_file": "./rundata/initial_conditions/profiles/default_cases/profile_dry.txt",
+    "parameters": {"height_m": 800, "half_width_m": 2000}
+  }
+}
+```
+
+All Cartesian analytic cases (`gaussian_mountain`, `warm_bubble`, `2dbubble`,
+`3dbubble` and `topo`) require a text profile in `initial_conditions.source_file`.
+Legacy configurations also need `initial_conditions.format` set to `txt`.
+`warm_bubble` is an alias for `2dbubble` and defaults to `radius_m` of 1000
+and `temperature_anomaly_K` of 5.
+
+The RLL cases `barotropic_jet` and `rll_mountain` generate their own reference
+atmosphere. Put jet and mountain parameters together in `parameters`.
+The jet case defaults to 1.
+
+### Legacy input keys and shared options
 
 For `simulation.idealized_test = "none"`, set `format` to `txt` and provide
 both `initial_conditions.source_file` and `netcdf_reader.source_file`.
@@ -266,8 +352,8 @@ Other modes have the input rules in the table above.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `format` | string | *required unless idealized* | `txt` or `netcdf`; any other value is rejected. `txt` reads a sounding through `TxtReader`. |
-| `source_file` | string | *required unless idealized* | Path to the profile used to initialize pressure, thermodynamics, and winds. Required whenever `format` is `txt`. |
+| `format` | string | *required for text profiles* | `txt` or `netcdf`; any other value is rejected. `txt` reads a sounding through `TxtReader`. |
+| `source_file` | string | *required for text profiles* | Path to the profile used to initialize pressure, thermodynamics, and winds. Required whenever `format` is `txt`. |
 | `diagnose_wind_from_vorticity` | bool | `false` | Diagnose initial winds when the wind solver is active. Mapped grids do this automatically except when importing 3-D RLL winds. |
 | `gaussian_mountain.height_m`, `.half_width_m` | real | `800`, `2000` | Positive peak height and width in meters. Leave at least two atmospheric levels above the peak. |
 | `gaussian_mountain.center_x_m` | real | half the domain length | Horizontal center of Cartesian terrain in meters. |
@@ -344,7 +430,7 @@ For experimental periodic latitude, set `topology.q2` to `periodic` and
 `geometry.experimental_periodic_latitude` to true under `grid.horizontal`.
 This requires `rll_mountain`, `zonal_flow: true` and `perturbation_scale: 0`.
 
-The following **partial configuration** uses the stretched grid above.
+The following **legacy configuration fragment** uses the stretched grid above.
 Replace the spatial path with a matching terrain file. The text profile
 supplies the reference atmosphere and the NetCDF file supplies the surface.
 
@@ -375,7 +461,7 @@ supplies the reference atmosphere and the NetCDF file supplies the surface.
 }
 ```
 
-For these two RLL modes, use the following rules when merging the blocks.
+For legacy RLL configurations, use the following rules when merging the blocks.
 
 - A dry analytic case omits external input files. For a text sounding,
   set `initial_conditions.format` to `txt` and supply `initial_conditions.source_file`.
@@ -406,7 +492,7 @@ For these two RLL modes, use the following rules when merging the blocks.
 
 ## `netcdf_reader`
 
-Spatial two-dimensional fields such as longitude, latitude, topography, land mask, vegetation, soil, and surface parameters.
+Legacy NetCDF reader settings. With `initial_conditions.type`, put input options directly under `initial_conditions`.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -859,7 +945,7 @@ Use `fields_to_output` deliberately. A large list is convenient for diagnostics 
 | `horizontal_method` | string | `"jacobi"` | Use `"jacobi"` for fixed sweeps or `"pcg"` for residual-controlled 2D Poisson solves on Cartesian and regular latitude–longitude grids. |
 | `preserve_wall_circulation` | bool | `true` | On bounded regular latitude–longitude grids, set this to `false` to skip the wall circulation correction after wind recovery. Wall boundary conditions and periodic circulation constraints remain unchanged. |
 | `predict_top_angular_momentum` | bool | `false` | Predict the top-layer axial angular momentum on a regular latitude–longitude grid with periodic longitude and bounded latitude. This replaces the wall circulation constraint. |
-| `pcg_preconditioner` | string | `"diagonal"` | Set to `"multigrid"` for the paired free-slip solve on regular latitude–longitude grids with periodic longitude and bounded latitude. |
+| `pcg_preconditioner` | string | `"diagonal"` | Use `"multigrid"` for paired solves on doubly periodic Cartesian grids or free-slip regular latitude–longitude channels. |
 | `pcg_max_iterations` | int | `4096` | Positive iteration limit for PCG at initialization and each time step. |
 | `pcg_relative_tolerance` | real | `1e-8` (double), `1e-4` (single) | Relative L2 residual tolerance for each potential. Must be strictly between zero and one. |
 | `iteration` | int | *required* | Sweep count for horizontal Jacobi and the Cartesian vertical solve. |
@@ -966,9 +1052,12 @@ potential and its remaining relative residual. Increase `pcg_max_iterations`
 if the residual is still decreasing. A tolerance below the precision of the
 computed stencil can prevent convergence.
 
-For a bounded regular latitude–longitude channel, these entries in
-`dynamics.solver` enable a geometric multigrid V-cycle per PCG iteration.
-Keep the vertical solver and prescribed wall values from the case.
+The following entries in `dynamics.solver` enable one geometric multigrid
+V-cycle per PCG iteration for the paired streamfunction and velocity
+potential solve. Cartesian grids require periodic boundaries in both
+horizontal directions. Regular latitude–longitude grids require periodic
+longitude and free-slip latitude walls. Keep the case's vertical solver
+settings and any prescribed wall values.
 
 ```json
 {
@@ -1005,6 +1094,7 @@ continuing a run that used that profile. Both time settings are in
 | `enable` | bool | `false` | Enable the upper sponge. |
 | `profile` | string | `"linear"` | Select `"linear"` or `"exponential"`. |
 | `vertical_velocity_profile` | string | `"none"` | Select `explicit_w`, `implicit_w`, `sin_squared`, or `implicit_momentum` for additional damping. |
+| `vertical_velocity_rate_s_inv` | real | omitted | Positive rate scale in s⁻¹. Required for `sin_squared`. For `implicit_w`, omitting it retains the legacy scale `1 / dt_s`. |
 | `theta_mean_timescale_s` | real | omitted | With `damp_thermo` enabled, relax only potential temperature toward a local running mean. Supply a positive averaging time in seconds. The restart stores the mean. |
 | `damp_thermo` | bool | `true` | Relax `th` and `qv` toward their background profiles and damp active P3 scalars toward zero at `z_mid`. |
 | `damp_vort` | bool | `true` | Enable drag on top-boundary `zeta` and predicted top angular momentum. Also sets the default for `damp_horizontal_vort`. RLL uses the background-relative top vorticity when available. |
@@ -1017,9 +1107,28 @@ continuing a run that used that profile. Both time settings are in
 
 For `implicit_w`, `explicit_w` and `sin_squared`, select `profile = "exponential"`
 and disable both vorticity drags. The first option incorporates damping into
-the vertical wind solve for a spatial RLL atmosphere. The other two use a
-vorticity tendency derived from vertical velocity. For `sin_squared`, also set
-a positive `vertical_velocity_rate_s_inv`.
+the vertical wind solve on Cartesian grids (tridiagonal or Jacobi) and in
+spatial RLL runs. It requires wind recovery and a base above the terrain.
+For `implicit_w`, let `f` increase linearly from zero at the sponge base to
+one at the highest interior vertical wind level. The rate is
+`gamma = vertical_velocity_rate_s_inv * 100 f² / (1 + 100 f²)`. Set the scale
+to `0.1` s⁻¹ to keep the same strength as the 10 s default when increasing
+the step ceiling to 20 s. The rate at the highest interior W face is then
+`0.1 × 100 / 101` s⁻¹, corresponding to a relaxation time of 10.1 s.
+
+To limit abrupt increases at the sponge base, the second interior W face
+at or above the base uses the smaller of its calculated rate and the rate
+interpolated in height between the first and third faces. This adjustment
+requires at least three interior W faces in the sponge and leaves the
+exponential thermal profile unchanged.
+The solver multiplies the horizontal
+part of the vertical wind equation by `1 + dt * gamma` and applies the curl
+of the same drag once before recovering horizontal winds. Set `damp_thermo`
+to `false` for vertical wind damping alone.
+
+Both `explicit_w` and `sin_squared` use a vorticity tendency derived from
+vertical velocity. For `sin_squared`, also set a positive
+`vertical_velocity_rate_s_inv`.
 
 The experimental `implicit_momentum` option also moves vertical momentum
 diffusion and surface stress into a column solve and repeats wind recovery.
@@ -1029,8 +1138,9 @@ thermal and vorticity damping. Set the fractional base with `nub` (default
 
 To damp horizontal vorticity while leaving top `zeta` and angular momentum
 free of sponge drag, set `damp_vort` to `false` and `damp_horizontal_vort`
-to `true`. The `CGR_vort` output stores the rate profile even when damping
-is disabled. The startup log reports which fields use the sponge.
+to `true`. The `CGR_vort` output describes the direct vorticity profile.
+It does not report the implicit vertical wind drag. The startup log reports
+which fields use the sponge.
 
 On a regular latitude-longitude grid, `preserve_zonal_mean_eta` applies
 `-CGR_vort * (eta - mean_x(eta))` using all physical longitudes. This
@@ -1076,6 +1186,8 @@ The following example selects exponential damping for stretched terrain.
 ### `dynamics.forcings.random_perturbation`
 
 Useful for triggering convection in otherwise smooth initial states.
+With variable steps, the model draws one perturbation per `dt_s` interval
+using the base-step index. Reducing the step preserves the forcing cadence.
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -1415,14 +1527,21 @@ and CLEO checkout give the same binaries byte for byte. When `seed` is missing o
 
 | Key | Type | Default | Meaning |
 | --- | --- | --- | --- |
-| `enable_turbulence` | bool | `false` | Enables the subgrid turbulence scheme, which produces `RKM`/`RKH`. |
-| `minimum_diffusivity_m2_s` | real | `1.0` | Nonnegative floor for both RKM and RKH in m²/s, applied in active cells before upper limits. |
-| `coefficient_cap.enable` | bool | `false` | Limit explicit momentum and heat diffusivities on generalized grids, including `regular_latlon` and `affine`. |
+| `enable_turbulence` | bool | `false` | Enables subgrid diffusion of momentum and scalars, including P3 fields. |
+| `minimum_diffusivity_m2_s` | real | `1.0` | Shared nonnegative floor in m²/s for directions without an override. |
+| `minimum_horizontal_diffusivity_m2_s` | real | shared floor | Horizontal floor for momentum (`RKM`) and scalars (`RKH`). |
+| `minimum_vertical_diffusivity_m2_s` | real | shared floor | Vertical floor for momentum (`RKZ`) and scalars (`RKQ`). |
+| `coefficient_cap.enable` | bool | `false` | Limit explicit momentum and heat diffusivities on Cartesian and generalized grids. |
 | `coefficient_cap.safety_factor` | real | `0.8` | When enabled, must be finite and strictly between 0 and 1. |
 
-The optional coefficient cap requires turbulence. Turning it off leaves the
-closure's cell-volume limit in place. The optional cap in m²/s is
-`safety_factor / (dt_s * (H + V))`, where `H` and `V` are the horizontal
+All four floors default to 1 m²/s. Existing configurations that specify only
+`minimum_diffusivity_m2_s` keep that value in both directions. A directional
+override changes only the named direction.
+
+Both directions start from the same closure values. Each applies its own floor
+before the common upper limits. The cell-volume limit is
+`0.8 * (cell_area * nominal_dz)^(2/3) / dt`. The optional additional cap in m²/s is
+`safety_factor / (dt * (H + V))`, where `dt` is the current step and `H` and `V` are the horizontal
 and vertical unit-diffusivity rate bounds. The horizontal bound includes the
 absolute contribution of the mixed derivatives at each face. It reduces to the
 normal-difference bound when the off-diagonal inverse metric vanishes.
@@ -1433,6 +1552,8 @@ The model reports `Km_Kh_cap_m2_s` at startup.
   "physics": {
     "turbulence": {
       "enable_turbulence": true,
+      "minimum_horizontal_diffusivity_m2_s": 1.0,
+      "minimum_vertical_diffusivity_m2_s": 1.0,
       "coefficient_cap": { "enable": true, "safety_factor": 0.8 }
     }
   }
@@ -1446,7 +1567,24 @@ The model reports `Km_Kh_cap_m2_s` at startup.
 | `enable` | bool | `false` | Enables the surface process wrapper. |
 | `frequency_s` | real | `1` | Surface/land/ocean call frequency in seconds. Use an integer multiple of `simulation.dt_s`. |
 | `land_scheme` | string | `"none"` | `none` or `noahlsm`. `noahlsm` calls the Fortran Noah land model on land points. |
+| `slope_classification` | string | `"zobler"` | Select the `slopetype` coding used by the input file. Options are `"zobler"` and `"percent_bins"`. |
 | `ocean_scheme` | string | `"none"` | `none`, `sflux_2d`, `sflux_tc_2d`, or `tco_ocean`. |
+
+For `land_scheme = "noahlsm"`, use these 2-D inputs on land cells (`sea_land_ice_mask = 1`).
+
+| Field | Type or units | Accepted values |
+| --- | --- | --- |
+| `vegtype` | Integer code | MODIS IGBP 1–20, excluding 17 (water). |
+| `soiltype` | Integer code | STATSGO 1–19. Noah replaces 14 (water) with the nearest valid land soil. |
+| `slopetype` | Integer code | Class 1–9 according to `slope_classification`. |
+| `gvf`, `shdmin`, `shdmax`, `albedo` | % | 0–100. |
+| `lai` | m²/m² | Zero or greater. |
+
+Use `"zobler"` for files from `generate_init_nc.py`. Classes 1–3 represent 0–8%, 8–30% and above 30%. Classes 4–7 represent mixed slopes, 8 is unused and 9 denotes glacial ice.
+
+Select `"percent_bins"` only for files with slope breaks at 8, 16, 30, 45, 60, 90, 120 and 150%. For example, class 9 then means a slope above 150%.
+
+For older P3 checkpoints without accumulated precipitation, restart at a multiple of `frequency_s`.
 
 Choosing `sflux_2d` or `sflux_tc_2d` uses the C++ surface-flux implementation for ocean points and disables the ocean part inside the land process. `grid.vertical_coordinate_type: rcemip` also relaxes the surface wind-speed floor from `1e-3` to `1`.
 
@@ -1547,7 +1685,7 @@ Only include fields that exist in the current state and are exercised by the run
 
 ## `performance.stability_diagnostics`
 
-Set this boolean to `true` for short regular latitude-longitude runs. It defaults
+Set this boolean to `true` for short Cartesian or regular latitude-longitude runs. It defaults
 to `false`. Each `[Stability]` line identifies the step being attempted and its
 target time. An entry like `Tmin_K=208@r6(46,0,6102)` gives the value, compute
 rank and zero-based global indices in `(k,j,i)` order. Nonfinite values take

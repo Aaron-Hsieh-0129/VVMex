@@ -60,7 +60,9 @@ PnetcdfReader::PnetcdfReader(const std::string& filepath,
       strict_missing_variables_(
           config_prefix == "restart" ||
           (config_prefix == "netcdf_reader" &&
-              (config.get_value<std::string>("simulation.idealized_test", "none") == "none" ||
+              (config.initialization().typed ||
+                  (config.initialization().case_name == "none" &&
+                      !config.initialization().prescribed_winds() && !config.initialization().rll) ||
                   Core::is_rll_spatial_terrain(config)))),
       comm_(grid.get_cart_comm()), ncid_(-1), halo_exchanger_(halo_exchanger) {
     MPI_Comm_rank(comm_, &rank_);
@@ -510,6 +512,31 @@ PnetcdfReader::read_and_initialize(VVM::Core::State& state) {
             vars_3d = config_.get_value<std::vector<std::string>>(key_3d);
         }
 
+        if (config_prefix_ == "netcdf_reader" && config_.initialization().automatic_fields) {
+            const auto add_if_present = [&](auto& fields, const char* name) {
+                int id = -1;
+                if (state.has_field(name) && ncmpi_inq_varid(ncid_, name, &id) == NC_NOERR) {
+                    append_unique(fields, name);
+                }
+            };
+            if (Core::is_rll_spatial_atmosphere(config_)) {
+                for (const char* name : {"psi", "chi", "chinm1"}) {
+                    add_if_present(vars_2d, name);
+                }
+                if (config_.get_value<bool>("physics.p3.enable_p3", false)) {
+                    for (const char* name : {"qc", "qi", "qr", "nc", "ni", "nr", "qm", "bm"}) {
+                        add_if_present(vars_3d, name);
+                    }
+                }
+            }
+            if (config_.get_value<std::string>("physics.surface_process.land_scheme", "none") ==
+                "noahlsm") {
+                for (const char* name : {"st1", "st2", "st3", "st4", "sneqv", "snwdph"}) {
+                    add_if_present(vars_2d, name);
+                }
+            }
+        }
+
         for (const auto& tracer_name : state.get_tracer_names()) {
             append_unique(vars_3d, tracer_name);
         }
@@ -637,6 +664,9 @@ PnetcdfReader::read_and_initialize(VVM::Core::State& state) {
                 (state.is_tracer(var_name) || state.is_tracer_source(var_name));
             try {
                 read_variable_3d(ncid_, var_name, state.get_field<3>(var_name), required_tracer);
+                if (config_prefix_ == "netcdf_reader") {
+                    state.record_initial_field(var_name);
+                }
                 if (rank_ == 0) {
                     std::cout << "    - Loaded 3D variable: " << var_name << std::endl;
                 }

@@ -26,15 +26,14 @@ validate_model_numerical_configuration(const Utils::ConfigurationManager& config
     const auto& horizontal = specification.horizontal;
     const auto& vertical = specification.vertical;
 
-    if (is_rll_idealized(config)) {
-        validate_rll_idealized(config, specification);
+    if (uses_rll_initialization(config)) {
+        validate_rll_configuration(config, specification);
     }
     else if (config.get_value<bool>("dynamics.forcings.sponge_layer.enable", false)) {
         sponge_profile(config);
         const auto velocity = vertical_velocity_profile(config);
-        if (velocity == VerticalVelocityProfile::ImplicitW ||
-            velocity == VerticalVelocityProfile::ImplicitMomentum) {
-            throw std::runtime_error("Implicit sponge options require a regular latitude-longitude grid.");
+        if (velocity == VerticalVelocityProfile::ImplicitMomentum) {
+            throw std::runtime_error("implicit_momentum requires a regular latitude-longitude grid.");
         }
     }
     if (horizontal.geometry.kind != Geometry::GeometryKind::Cartesian &&

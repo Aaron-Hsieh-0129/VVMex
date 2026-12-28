@@ -43,11 +43,10 @@ size_t p3_wsm_bytes(const TeamPolicy& policy, int nk_pack_p1, int num_wsm_vars) 
            * static_cast<size_t>(num_wsm_vars) * sizeof(Spack);
 }
 
-void initialize_spatial_cloud_numbers(Core::State& state, const Utils::ConfigurationManager& config,
+void initialize_spatial_cloud_numbers(Core::State& state,
                                       const Core::Grid& grid, const Real max_total_ni) {
-    const auto fields = config.get_value<std::vector<std::string>>("netcdf_reader.variables_to_read.3d");
-    const bool derive_nc = std::find(fields.begin(), fields.end(), "nc") == fields.end();
-    const bool derive_ni = std::find(fields.begin(), fields.end(), "ni") == fields.end();
+    const bool derive_nc = !state.read_initial_field("nc");
+    const bool derive_ni = !state.read_initial_field("ni");
     if (!derive_nc && !derive_ni) return;
 
     const auto qc = state.get_field<3>("qc").get_device_data();
@@ -493,7 +492,7 @@ void VVM_P3_Interface::initialize(VVM::Core::State& state) {
         p3_wsm_overprovision(m_policy));
 
     if (Core::is_rll_spatial_atmosphere(config_) && !config_.get_value<bool>("restart.enable", false)) {
-        initialize_spatial_cloud_numbers(state, config_, grid_, m_runtime_options.max_total_ni);
+        initialize_spatial_cloud_numbers(state, grid_, m_runtime_options.max_total_ni);
     }
     this->initialize_constant_buffers(state);
 }

@@ -120,7 +120,9 @@
              sncovr1, qsurf, gflux, drain, evap, hflx, ep, runoff,      &
 !    &       cmm, chh, evbs, evcw, sbsno, snowc, stm, snohf,            &
 !    &       smcwlt2, smcref2, wet1                                     & 
-             albedo2, j, io, jo, xlai, rdlai2d, async_id)
+             ! albedo2, j, io, jo, xlai, rdlai2d, async_id)
+             ! Aaron - return land water mass directly to the VVMex wrapper.
+             albedo2, j, io, jo, xlai, rdlai2d, async_id, eta_mass)
 !
       !$acc routine(fpvs_gpu) seq
       use machine , only : kind_phys
@@ -138,8 +140,10 @@
 
 !  ---  constant parameters:
       real(kind=kind_phys), parameter :: cpinv   = 1.0/cp
-      real(kind=kind_phys), parameter :: hvapi   = 1.0/hvap
-      real(kind=kind_phys), parameter :: elocp   = hvap/cp
+      ! real(kind=kind_phys), parameter :: hvapi   = 1.0/hvap
+      ! real(kind=kind_phys), parameter :: elocp   = hvap/cp
+      ! Aaron - match LSUBC and LSUBS used by SFLX to convert the components to W/m2.
+      real(kind=kind_phys), parameter :: lsubc = 2.501e6_kind_phys, lsubs = 2.83e6_kind_phys
       real(kind=kind_phys), parameter :: rhoh2o  = 1000.0
       real(kind=kind_phys), parameter :: a2      = 17.2693882
       real(kind=kind_phys), parameter :: a3      = 273.16
@@ -171,6 +175,7 @@
       real (kind=kind_phys), dimension(im, my_max) :: weasd,     & 
              snwdph, tskin, tprcp, srflag, canopy, tsurf
       real (kind=kind_phys), dimension(im, my_max) :: trans
+      real (kind=kind_phys), dimension(im, my_max), intent(out) :: eta_mass
       real (kind=kind_phys), dimension(im, km, my_max), intent(inout) ::         & 
              smc, stc, slc
 
@@ -315,11 +320,13 @@
                !    sldpth  - the thickness of each soil layer (m)
 
                couple(i, jj) = 1                      ! run noah lsm in 'couple' mode
-               if     (srflag(i, jj) == 1.0) then  ! snow phase
-               ffrozp(i, jj) = 1.0
-               elseif (srflag(i, jj) == 0.0) then  ! rain phase
-               ffrozp(i, jj) = 0.0
-               endif
+               ! if     (srflag(i, jj) == 1.0) then  ! snow phase
+               ! ffrozp(i, jj) = 1.0
+               ! elseif (srflag(i, jj) == 0.0) then  ! rain phase
+               ! ffrozp(i, jj) = 0.0
+               ! endif
+               ! Aaron - keep the P3 solid mass fraction, including mixed precipitation.
+               ffrozp(i, jj) = srflag(i, jj)
                ice(i, jj) = 0
 
 
@@ -559,12 +566,24 @@
       !              in subroutine redprm.
 
    !   --- ...  compute qsurf (specific humidity at sfc)
-                  rch(i, jj)   = rho(i, jj) * cp * ch(i, jj) * wind(i, jj)
-                  qsurf(i, jj) = q1(i, lev, jj)  + evap(i, jj) / (elocp * rch(i, jj))
+                  ! rch(i, jj)   = rho(i, jj) * cp * ch(i, jj) * wind(i, jj)
+                  ! Aaron - SFCDIF returns heat conductance in m/s, including wind speed.
+                  rch(i, jj)   = rho(i, jj) * cp * ch(i, jj)
+                  ! qsurf(i, jj) = q1(i, lev, jj)  + evap(i, jj) / (elocp * rch(i, jj))
+                  ! Aaron - undo the phase-specific energy conversions in SFLX.
+                  ! Dew and frost use the snow-cover-weighted potential flux.
+                  if (ep(i, jj) > 0.0) then
+                     eta_mass(i, jj) = (evbs(i, jj) + evcw(i, jj) + trans(i, jj))/lsubc &
+                                     + sbsno(i, jj)/lsubs
+                  else
+                     eta_mass(i, jj) = ep(i, jj)/((1.0 - sncovr1(i, jj))*lsubc + sncovr1(i, jj)*lsubs)
+                  endif
+                  qsurf(i, jj) = q1(i, lev, jj) + eta_mass(i, jj)*cp/rch(i, jj)
                
                   tem     = 1.0 / rho(i, jj)
                   hflx(i, jj) = hflx(i, jj) * tem * cpinv
-                  evap(i, jj) = evap(i, jj) * tem * hvapi
+                  ! evap(i, jj) = evap(i, jj) * tem * hvapi
+                  evap(i, jj) = eta_mass(i, jj) * tem
 
               end if
    !  --- ...  restore land-related prognostic fields for guess run

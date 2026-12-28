@@ -14,6 +14,27 @@ struct HorizontalDeformationTerms {
     Real planetary = real(0.0);
 };
 
+struct TwistingFaces {
+    Kokkos::View<const Real***> open;
+    int max_topo_idx = -1;
+
+    // A blocked lower face and the first air level do not form an atmospheric
+    // shear. Terrain columns are contiguous, so an open lower face suffices.
+    template <typename Wind>
+    KOKKOS_INLINE_FUNCTION Real
+    difference(const Wind& u, int k, int j, int i, int dj, int di, Real full) const noexcept {
+        if (k > max_topo_idx) {
+            return full;
+        }
+        if (open(k, j, i) != real(1)) {
+            return open(k, j + dj, i + di) == real(1)
+                       ? u(k + 1, j + dj, i + di) - u(k, j + dj, i + di)
+                       : real(0);
+        }
+        return open(k, j + dj, i + di) == real(1) ? full : u(k + 1, j, i) - u(k, j, i);
+    }
+};
+
 // Component-form partner of GeneralizedHorizontalVorticityTransport:
 //
 //   D^a = omega^b * partial_b(u^a),  a = 1, 2; b = 1, 2, 3.
@@ -55,7 +76,8 @@ struct GeneralizedHorizontalDeformationDeviceView {
 
     template <typename Fields>
     KOKKOS_INLINE_FUNCTION HorizontalDeformationTerms
-    calculate_omega1_at_v(const Fields& fields, int k, int j, int i) const noexcept {
+    calculate_omega1_at_v(const Fields& fields, int k, int j, int i,
+        const TwistingFaces& faces = {}) const noexcept {
         Real stretching = real(0.0);
         Real cross = real(0.0);
         Real vertical = real(0.0);
@@ -76,7 +98,7 @@ struct GeneralizedHorizontalDeformationDeviceView {
             const Real wind_difference = fields.u1(k + 1, j, ii) - fields.u1(k, j, ii) +
                                          fields.u1(k + 1, j + 1, ii) - fields.u1(k, j + 1, ii);
 
-            vertical += wind_difference *
+            vertical += faces.difference(fields.u1, k, j, ii, 1, 0, wind_difference) *
                         (fields.omega3_over_rho(k, j, ii) + fields.omega3_over_rho(k + 1, j, ii));
 
             planetary += wind_difference * (fields.f3_at_z(j, ii) / fields.rho(k) +
@@ -95,7 +117,8 @@ struct GeneralizedHorizontalDeformationDeviceView {
 
     template <typename Fields>
     KOKKOS_INLINE_FUNCTION HorizontalDeformationTerms
-    calculate_omega2_at_u(const Fields& fields, int k, int j, int i) const noexcept {
+    calculate_omega2_at_u(const Fields& fields, int k, int j, int i,
+        const TwistingFaces& faces = {}) const noexcept {
         Real stretching = real(0.0);
         Real cross = real(0.0);
         Real vertical = real(0.0);
@@ -116,7 +139,7 @@ struct GeneralizedHorizontalDeformationDeviceView {
             const Real wind_difference = fields.u2(k + 1, jj, i) - fields.u2(k, jj, i) +
                                          fields.u2(k + 1, jj, i + 1) - fields.u2(k, jj, i + 1);
 
-            vertical += wind_difference *
+            vertical += faces.difference(fields.u2, k, jj, i, 0, 1, wind_difference) *
                         (fields.omega3_over_rho(k, jj, i) + fields.omega3_over_rho(k + 1, jj, i));
 
             planetary += wind_difference * (fields.f3_at_z(jj, i) / fields.rho(k) +

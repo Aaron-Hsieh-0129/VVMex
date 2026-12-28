@@ -9,7 +9,6 @@ import sys
 
 import netCDF4 as nc
 import numpy as np
-import xarray as xr
 from scipy import stats
 
 VVM_ROOT = os.environ.get("VVM_ROOT")
@@ -268,7 +267,22 @@ roll_idx_x = NX // 2
 roll_idx_y = 0  # GRID_CONFIG['ny']//4
 print(f"[Info] Surface-field roll: x={roll_idx_x}, y={roll_idx_y} grid cells")
 
-FILENAME = os.environ.get('VVM_INIT_OUTPUT', config['netcdf_reader']['source_file'])
+initial = config.get('initial_conditions', {})
+if 'type' in initial:
+    if 'netcdf_reader' in config:
+        raise ValueError("Choose either initial_conditions.type or legacy netcdf_reader")
+    if initial['type'] == 'spatial':
+        raise ValueError("This surface generator cannot create a 3-D spatial atmosphere")
+    reader = initial
+    destination = initial.get('surface_file')
+else:
+    reader = config.get('netcdf_reader', {})
+    destination = reader.get('source_file')
+FILENAME = os.environ.get('VVM_INIT_OUTPUT', destination)
+if not FILENAME:
+    raise ValueError("Specify initial_conditions.surface_file or VVM_INIT_OUTPUT")
+if initial.get('source_file') and os.path.realpath(FILENAME) == os.path.realpath(initial['source_file']):
+    raise ValueError("The surface output would overwrite the atmospheric input")
 output_directory = os.path.dirname(FILENAME)
 if output_directory:
     os.makedirs(output_directory, exist_ok=True)
@@ -843,11 +857,33 @@ if USE_TAIWAN_TOPO and os.path.exists(SOURCE_TW_DATA):
 
         # Coarsening and Variable Conversion
         temp_height[sy:ey, sx:ex] = get_mean_2d(raw_h, COARSE_FACTOR)[:dy_len, :dx_len]
-        temp_lu = get_mode_2d(ds.variables['lu'][:], COARSE_FACTOR)[:dy_len, :dx_len]
+        raw_lu = ds.variables['lu'][:]
+        temp_lu = get_mode_2d(raw_lu, COARSE_FACTOR)[:dy_len, :dx_len]
         lu[sy:ey, sx:ex]    = usgs_to_igbp[temp_lu] # Apply USGS -> IGBP conversion
         
-        soil[sy:ey, sx:ex]  = get_mode_2d(ds.variables['soil'][:], COARSE_FACTOR)[:dy_len, :dx_len]
-        slope[sy:ey, sx:ex] = get_mode_2d(ds.variables['slope'][:], COARSE_FACTOR)[:dy_len, :dx_len]
+        # VVM create_topolsm.F excludes USGS water (16) from both votes.
+        def land_mode(name, max_class, water):
+            raw = ds.variables[name][:]
+            if COARSE_FACTOR == 1:
+                selected = raw[:dy_len, :dx_len]
+            else:
+                classes = np.array([k for k in range(1, max_class + 1) if k != water])
+                counts = np.stack([get_mean_2d((raw_lu != 16) & (raw == k), COARSE_FACTOR)
+                                   for k in classes])[:, :dy_len, :dx_len]
+                selected = np.where(counts.max(axis=0) > 0, classes[counts.argmax(axis=0)], water)
+            return np.where(temp_lu == 16, water, selected)
+
+        land_soil = land_mode('soil', 19, 14)
+        missing = (temp_lu != 16) & (land_soil == 14)
+        if missing.any():
+            from scipy.ndimage import distance_transform_edt
+            if not np.any(land_soil != 14):
+                raise ValueError("No valid Taiwan land soil category available")
+            # Break distance ties by row, then column, as in LandProcess.
+            nearest = distance_transform_edt(land_soil.T == 14, return_distances=False, return_indices=True)
+            land_soil.T[missing.T] = land_soil.T[tuple(nearest[:, missing.T])]
+        soil[sy:ey, sx:ex] = land_soil
+        slope[sy:ey, sx:ex] = land_mode('slope', 9, 0)
         gvf[sy:ey, sx:ex]   = get_mean_2d(ds.variables['gvf'][:], COARSE_FACTOR)[:dy_len, :dx_len]
         lai[sy:ey, sx:ex]   = get_mean_2d(ds.variables['lai'][:], COARSE_FACTOR)[:dy_len, :dx_len]
         albedo[sy:ey, sx:ex] = get_mean_2d(ds.variables['albedo'][:], COARSE_FACTOR)[:dy_len, :dx_len]
@@ -998,7 +1034,7 @@ variables_config = {
     },
     'slopetype': {
         'data': np.roll(slope, (roll_idx_y, roll_idx_x), axis=(0,1)), 'dims': ('ny', 'nx'), 'units': 'category', 'dtype': 'i4',
-        'long_name': 'Slope category'
+        'long_name': 'Noah Zobler slope category'
     },
     'Tg': {
         'data': np.roll(Tg, (roll_idx_y, roll_idx_x), axis=(0,1)), 'dims': ('ny', 'nx'), 'units': 'K', 'dtype': 'f8',
@@ -1073,15 +1109,15 @@ for var_name, info in variables_config.items():
             f"Variable '{var_name}' has shape {np.shape(info['data'])}; "
             f"expected {expected_shape}")
 
-requested_variables = config.get('netcdf_reader', {}).get('variables_to_read', {})
+requested_variables = reader.get('variables_to_read', {})
 if not isinstance(requested_variables, dict):
-    raise ValueError("netcdf_reader.variables_to_read must be an object")
+    raise ValueError("variables_to_read must be an object")
 requested_spatial = set()
 for dimension in ('2d', '3d'):
     names = requested_variables.get(dimension, [])
     if not isinstance(names, list) or not all(isinstance(name, str) for name in names):
         raise ValueError(
-            f"netcdf_reader.variables_to_read.{dimension} must be a list of names")
+            f"variables_to_read.{dimension} must be a list of names")
     requested_spatial.update(names)
 missing_requested = sorted(requested_spatial.difference(variables_config))
 if missing_requested:
@@ -1236,15 +1272,15 @@ print("Spatial initialization file generated successfully!")
 # 19: White Sand
 
 # ==============================================================================
-# Noah LSM Slope Types (slopetyp)
+# Noah Zobler slope types (slopetype), independent of the vegetation numbering
 # ==============================================================================
-#  1: 0 - 8%      (Flat)
-#  2: 8 - 16%     (Gently Sloping)
-#  3: 16 - 30%    (Sloping)
-#  4: 30 - 45%    (Steep)
-#  5: 45 - 60%    (Very Steep)
-#  6: 60 - 90%  
-#  7: 90 - 120%
-#  8: 120 - 150%
-#  9: > 150%      (Cliff)
+#  1: 0-8%
+#  2: 8-30%
+#  3: >30%
+#  4: 0-30% (mixed classes 1 and 2)
+#  5: Classes 1 and 3
+#  6: Classes 2 and 3
+#  7: Classes 1, 2 and 3
+#  8: Unused
+#  9: Glacial ice
 

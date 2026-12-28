@@ -12,6 +12,7 @@ ConfigurationManager::ConfigurationManager(const std::string& config_file_path) 
     }
     try {
         file >> m_config_data;
+        initialization_ = InitializationConfig::resolve(m_config_data);
         if (rank == 0) {
             std::cout << "Configuration loaded from: " << config_file_path << std::endl;
         }

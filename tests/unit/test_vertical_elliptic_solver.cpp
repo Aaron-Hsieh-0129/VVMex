@@ -237,7 +237,8 @@ run_case(const Grid& grid,
     int iterations,
     bool stretched,
     bool implicit = false,
-    bool terrain = false) {
+    bool terrain = false,
+    bool variable_step = false) {
     const int nz = grid.get_local_total_points_z(), ny = grid.get_local_total_points_y(),
               nx = grid.get_local_total_points_x(), h = grid.get_halo_cells();
     Reference reference(grid, stretched);
@@ -335,7 +336,19 @@ run_case(const Grid& grid,
     cuda_check(cudaGraphInstantiate(&graph.executable, graph.graph, nullptr, nullptr, 0));
 #endif
     int failures = 0;
+    const auto base_drag = reference.dt_gamma;
     for (int step = 0; step < 3; ++step) {
+        if (variable_step) {
+            const Real fraction = step == 0 ? real(.5) : step == 1 ? real(.525) : real(1);
+            direct.set_implicit_w_step_fraction(fraction);
+            replay.set_implicit_w_step_fraction(fraction);
+            const auto drag_host = Kokkos::create_mirror_view_and_copy(
+                Kokkos::HostSpace(), replay.implicit_w_drag());
+            for (int k = 0; k < nz; ++k) {
+                reference.dt_gamma[k] = fraction * Real(base_drag[k]);
+                failures += drag_host(k) != reference.dt_gamma[k];
+            }
+        }
         sources(step);
         const auto before_x = snapshot(xi), before_e = snapshot(eta), before_w = snapshot(w);
         MPI_Barrier(grid.get_comm());
@@ -416,6 +429,7 @@ run(const Grid& grid, HaloExchanger& halo) {
     failures += run_case(grid, halo, 4, true, true);
     failures += run_case(grid, halo, 1, false, false, true);
     failures += run_case(grid, halo, 4, true, true, true);
+    failures += run_case(grid, halo, 4, true, true, true, true);
     return failures;
 }
 } // namespace

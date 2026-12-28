@@ -15,7 +15,8 @@ public:
         const Core::Parameters& params);
 
     void initialize(Core::State& state);
-    bool apply(Core::State& state);
+    bool apply(Core::State& state, size_t base_step);
+    Real end_time() const { return end_time_; }
 
 private:
     const Utils::ConfigurationManager& config_;

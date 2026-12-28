@@ -10,38 +10,30 @@
 
 namespace VVM::Core {
 inline bool
-is_barotropic_jet_rll(const Utils::ConfigurationManager& config) {
-    return config.get_value<std::string>("simulation.idealized_test", "none") ==
-           "barotropic_jet";
+uses_rll_initialization(const Utils::ConfigurationManager& config) {
+    return config.initialization().rll;
 }
 
 inline bool
-is_rll_mountain(const Utils::ConfigurationManager& config) {
-    return config.get_value<std::string>("simulation.idealized_test", "none") == "rll_mountain";
-}
-
-inline bool
-is_rll_idealized(const Utils::ConfigurationManager& config) {
-    return is_barotropic_jet_rll(config) || is_rll_mountain(config);
+uses_rll_channel(const Utils::ConfigurationManager& config) {
+    return uses_rll_initialization(config) && config.initialization().case_name != "barotropic_jet";
 }
 
 inline bool
 is_rll_spatial_terrain(const Utils::ConfigurationManager& config) {
-    return is_rll_mountain(config) &&
-           config.get_value<std::string>("initial_conditions.rll_mountain.terrain_source",
-               "analytic") == "netcdf";
+    return uses_rll_initialization(config) && config.initialization().netcdf_terrain;
 }
 
 inline bool
 is_rll_spatial_atmosphere(const Utils::ConfigurationManager& config) {
-    return is_rll_spatial_terrain(config) &&
-           config.get_value<std::string>("initial_conditions.format", "") == "netcdf";
+    return uses_rll_initialization(config) &&
+           config.initialization().type == Utils::InitializationConfig::Type::Spatial;
 }
 
 inline bool
 is_rll_profile_atmosphere(const Utils::ConfigurationManager& config) {
-    return is_rll_mountain(config) && config.has_key("initial_conditions.source_file") &&
-           config.get_value<std::string>("initial_conditions.format", "") == "txt";
+    return uses_rll_initialization(config) &&
+           config.initialization().type == Utils::InitializationConfig::Type::Profile;
 }
 
 inline bool
@@ -57,7 +49,7 @@ valid_rll_terrain_index(double level, int halo, int total_nz) {
 // couple radiation/surface/turbulence/P3 and grid-index spatial terrain;
 // horizontal Cartesian forcing remain unsupported.
 inline void
-validate_rll_idealized(const Utils::ConfigurationManager& config,
+validate_rll_configuration(const Utils::ConfigurationManager& config,
     const GridSpecification& specification) {
     const auto& h = specification.horizontal;
     const auto& v = specification.vertical;
@@ -65,9 +57,8 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
     const bool profile_atmosphere = is_rll_profile_atmosphere(config) || spatial;
     if (spatial) {
         if (h.topology.q2 != HorizontalEdgeTopology::Bounded ||
-            config.has_key("initial_conditions.source_file")) {
-            throw std::runtime_error("3D RLL initialization requires bounded latitude and only "
-                                     "netcdf_reader.source_file.");
+            (!config.initialization().typed && config.has_key("initial_conditions.source_file"))) {
+            throw std::runtime_error("3D RLL initialization requires bounded latitude and one NetCDF input file.");
         }
         const auto require_fields = [&](const char* key, std::initializer_list<const char*> names) {
             const auto fields = config.get_value<nlohmann::json>(key, nlohmann::json::array());
@@ -80,13 +71,13 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
         require_fields("netcdf_reader.variables_to_read.1d", {"thbar", "qvbar"});
         require_fields("netcdf_reader.variables_to_read.3d", {"th", "qv", "u", "v", "w"});
     }
-    if (!is_rll_idealized(config) || h.geometry.kind != Geometry::GeometryKind::RegularLatLon ||
+    if (!uses_rll_initialization(config) || h.geometry.kind != Geometry::GeometryKind::RegularLatLon ||
         h.topology.q1 != HorizontalEdgeTopology::Periodic ||
         (h.topology.q2 == HorizontalEdgeTopology::Periodic &&
-            (!is_rll_mountain(config) || !h.geometry.regular_lat_lon.periodic_latitude)) ||
+            (!uses_rll_channel(config) || !h.geometry.regular_lat_lon.periodic_latitude)) ||
         h.n_halo_cells < 2 || h.nx < 8 || h.ny < 4 || v.nz < 3 ||
         !(v.uses_uniform_analytic_coordinate() ||
-            (profile_atmosphere && is_rll_spatial_terrain(config) &&
+            (profile_atmosphere && (is_rll_spatial_terrain(config) || config.initialization().flat) &&
                 v.uses_default_stretching()))) {
         throw std::runtime_error("Full-model RLL requires a supported barotropic jet or mountain "
                                  "configuration with uniform levels or a profile-backed spatial "
@@ -103,7 +94,7 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
     if (terrain_source != "analytic" && terrain_source != "netcdf") {
         throw std::runtime_error("RLL terrain_source must be analytic or netcdf.");
     }
-    if (is_rll_mountain(config) && !is_rll_spatial_terrain(config)) {
+    if (uses_rll_channel(config) && !is_rll_spatial_terrain(config) && !config.initialization().flat) {
         const double height = config.get_value<double>("initial_conditions.rll_mountain.height_m");
         const double width =
             config.get_value<double>("initial_conditions.rll_mountain.half_width_m");
@@ -123,11 +114,11 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
                 "positive width with 3 widths inside the latitude walls.");
         }
     }
-    else if (!is_rll_mountain(config) && config.has_key("initial_conditions.rll_mountain")) {
+    else if (!uses_rll_channel(config) && config.has_key("initial_conditions.rll_mountain")) {
         throw std::runtime_error("Mountain terrain requires simulation.idealized_test = "
                                  "rll_mountain; the barotropic jet case remains flat.");
     }
-    if (is_rll_spatial_terrain(config)) {
+    if (is_rll_spatial_terrain(config) || config.initialization().flat) {
         const auto fields = config.get_value<nlohmann::json>("netcdf_reader.variables_to_read.2d",
             nlohmann::json::array());
         bool has_topo = false;
@@ -135,7 +126,8 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
             has_topo = has_topo || name == "topo";
         }
         if (!profile_atmosphere || v.nz < 8 ||
-            config.get_value<std::string>("netcdf_reader.source_file", "").empty() || !has_topo) {
+            (is_rll_spatial_terrain(config) &&
+                (config.get_value<std::string>("netcdf_reader.source_file", "").empty() || !has_topo))) {
             throw std::runtime_error(
                 "RLL NetCDF terrain requires a profile-backed atmosphere, nz >= 8, a spatial "
                 "source_file and topo in variables_to_read.2d.");
@@ -223,7 +215,7 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
     const auto engine = config.get_value<std::string>("output.engine", "HDF5");
     // The shared HDF5/SST writer exports geometry-derived RLL coordinates.
     const bool supported_engine = engine == "HDF5" ||
-                                  (is_rll_mountain(config) && engine == "BP5") ||
+                                  (uses_rll_channel(config) && engine == "BP5") ||
                                   (profile_atmosphere && engine == "SST");
     if (!supported_engine) {
         throw std::runtime_error(
@@ -264,7 +256,7 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
             }
         }
     }
-    if (is_rll_mountain(config)) {
+    if (uses_rll_channel(config)) {
         const double omega = config.get_value<double>("constants.OMEGA", 0.);
         if (!std::isfinite(omega)) {
             throw std::runtime_error("RLL mountain OMEGA must be finite.");
@@ -364,7 +356,7 @@ validate_rll_idealized(const Utils::ConfigurationManager& config,
 
             if (term.key() != "advection" && term.key() != "stretching" &&
                 term.key() != "twisting" &&
-                !(is_rll_mountain(config) && term.key() == "coriolis") &&
+                !(uses_rll_channel(config) && term.key() == "coriolis") &&
                 !(profile_atmosphere && (name == "xi" || name == "eta") &&
                     term.key() == "buoyancy")) {
 

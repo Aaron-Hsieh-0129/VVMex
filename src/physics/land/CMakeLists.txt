@@ -62,7 +62,7 @@ set_target_properties(vvm_land PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if (VVM_ENABLE_GPU AND CMAKE_CXX_COMPILER_ID STREQUAL "NVHPC")
     target_compile_options(vvm_land PRIVATE -acc)
-    target_link_options(vvm_land PRIVATE -acc)
+    target_link_options(vvm_land INTERFACE -acc)
 endif()
 
 target_link_libraries(vvm_land PUBLIC Kokkos::kokkos vvm_core vvm_land_fortran)

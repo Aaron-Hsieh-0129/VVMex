@@ -205,7 +205,7 @@ Takacs::calculate_flux_convergence_z(const Core::Field<3>& scalar,
     const auto& flex_height_coef_up = params.flex_height_coef_up.get_device_data();
 
     const bool is_idealized =
-        (config_.get_value<std::string>("simulation.idealized_test", "none") == "advection_w");
+        (config_.initialization().dynamics_test == "advection_w");
     const bool is_zeta = (var_name == "zeta");
     const bool is_xi_or_eta = (var_name == "xi" || var_name == "eta");
 

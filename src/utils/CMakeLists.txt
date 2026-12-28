@@ -1,5 +1,6 @@
 set(VVM_UTILS_SOURCES
     ConfigurationManager.cpp
+    InitializationConfig.cpp
     NumericalConfigurationValidation.cpp
     TimingManager.cpp
     Timer.cpp
@@ -7,6 +8,7 @@ set(VVM_UTILS_SOURCES
 
 set(VVM_UTILS_HEADERS
     ConfigurationManager.hpp
+    InitializationConfig.hpp
     NumericalConfigurationValidation.hpp
     ProcessScheduling.hpp
     SstPath.hpp

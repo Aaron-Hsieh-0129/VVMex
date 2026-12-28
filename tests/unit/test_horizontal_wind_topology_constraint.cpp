@@ -449,8 +449,8 @@ test_top_angular_momentum(const Utils::ConfigurationManager& config, const Core:
     const int ny = grid.get_local_total_points_y(), nx = grid.get_local_total_points_x();
     const int top = nz - h - 1;
     Dynamics::TopAngularMomentum prediction(grid, config);
-    if (!state.has_field("RKM")) {
-        state.add_field<3>("RKM", {nz, ny, nx});
+    if (!state.has_field("RKZ")) {
+        state.add_field<3>("RKZ", {nz, ny, nx});
     }
     Core::Field<1> dz("test thickness", {nz});
     Core::ScalarView dt("test dt");
@@ -458,7 +458,7 @@ test_top_angular_momentum(const Utils::ConfigurationManager& config, const Core:
     Kokkos::deep_copy(dz.get_mutable_device_data(), real(100));
     Kokkos::deep_copy(state.get_field<1>("rhobar").get_mutable_device_data(), real(1));
     Kokkos::deep_copy(state.get_field<1>("rhobar_up").get_mutable_device_data(), real(1));
-    Kokkos::deep_copy(state.get_field<3>("RKM").get_mutable_device_data(), real(2));
+    Kokkos::deep_copy(state.get_field<3>("RKZ").get_mutable_device_data(), real(2));
     Kokkos::deep_copy(state.get_field<3>("R_eta").get_mutable_device_data(), real(0.1));
     Kokkos::deep_copy(state.get_field<3>("u_con").get_mutable_device_data(), real(1.e-6));
     Kokkos::deep_copy(state.get_field<3>("u").get_mutable_device_data(), real(3));

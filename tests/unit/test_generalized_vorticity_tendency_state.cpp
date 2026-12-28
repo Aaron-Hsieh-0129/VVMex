@@ -790,6 +790,51 @@ run_test(const std::string& path
         }
     }
 
+    {
+        const int h = grid.get_halo_cells(), k = h + 1;
+        params.max_topo_idx = k;
+        Kokkos::deep_copy(params.rdz, real(1));
+        Kokkos::deep_copy(params.flex_height_coef_up.get_mutable_device_data(), real(1));
+        for (auto name : {"rhobar", "rhobar_up"}) {
+            Kokkos::deep_copy(state.get_field<1>(name).get_mutable_device_data(), real(1));
+        }
+        Kokkos::deep_copy(state.get_field<3>("zeta").get_mutable_device_data(), real(1));
+        for (auto name : {"xi_con", "eta_con"}) {
+            state.get_field<3>(name).set_to_zero();
+        }
+
+        // Unit zeta gives each of the four adjacent wind differences weight 1/4.
+        for (bool first : {true, false}) {
+            auto& wind = state.get_field<3>(first ? "u_con" : "v_con");
+            auto& mask = state.get_field<3>(first ? "ITYPEU" : "ITYPEV");
+            const auto values = wind.get_mutable_device_data();
+            const auto open = mask.get_mutable_device_data();
+            for (int blocked = 0; blocked < 4; ++blocked) {
+                Kokkos::deep_copy(open, real(1));
+                Kokkos::deep_copy(values, real(0));
+                Kokkos::parallel_for("SetTerrainShear", 2, KOKKOS_LAMBDA(int n) {
+                    const int y = first ? h + n : h - 1;
+                    const int x = first ? h - 1 : h + n;
+                    const bool solid = (blocked & (1 << n)) != 0;
+                    open(k, y, x) = solid ? real(0) : real(1);
+                    values(k, y, x) = solid ? real(99) : real(0);
+                    values(k + 1, y, x) = real(4) * (n + 1);
+                    values(k + 2, y, x) = real(8) * (n + 1);
+                });
+                part.set_to_zero();
+                reference.add_from_canonical_state(state, grid, params, part,
+                    first ? "xi" : "eta", Vorticity::Term::Twisting);
+                const auto result = part.get_host_data();
+                const Real sign = first ? real(1) : real(-1);
+                require(result(k, h, h) == sign * (3 - blocked),
+                    "terrain twisting must exclude only the blocked wind differences");
+                require(result(k + 1, h, h) == sign * 3,
+                    "terrain twisting must retain the first open shear above a step");
+            }
+            Kokkos::deep_copy(open, real(1));
+        }
+    }
+
     std::cout << "PASS: RLL tendency evaluation preserves prognostic state; "
                  "AB2 histories and isolated mixed AB2/FE explicit-target updates are canonical; "
                  "physical/canonical halo round trips passed";

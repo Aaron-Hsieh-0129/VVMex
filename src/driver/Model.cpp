@@ -1,4 +1,5 @@
 #include "Model.hpp"
+#include "core/configuration/SpongeProfile.hpp"
 #include "physics/cleo/VVM_cleo_process_interface.hpp"
 #include "utils/AdaptiveTimeStep.hpp"
 #include "utils/ProcessScheduling.hpp"
@@ -16,22 +17,14 @@ Model::Model(const Utils::ConfigurationManager& config,
       bc_manager_(grid, grid.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
     VVM::Real dt_s = params_.get_value_host(params_.dt);
     if (config_.get_value<bool>("performance.stability_diagnostics", false)) {
-        if (grid_.geometry().kind() != Core::Geometry::GeometryKind::RegularLatLon) {
-            throw std::invalid_argument(
-                "Stability diagnostics require a regular latitude-longitude grid.");
-        }
         stability_ = std::make_unique<StabilityDiagnostics>(grid_);
     }
 
-    std::string mode = config_.get_value<std::string>("simulation.idealized_test", "none");
-    std::vector<std::string> no_solver_mode = {"advection_u",
-        "advection_v",
-        "advection_w",
-        "stretching",
-        "twisting"};
-    auto it = std::find(no_solver_mode.begin(), no_solver_mode.end(), mode);
-    if (it != no_solver_mode.end()) {
+    if (config_.initialization().prescribed_winds()) {
         wind_solver_ = false;
+        if (Core::vertical_velocity_profile(config_) == Core::VerticalVelocityProfile::ImplicitW) {
+            throw std::invalid_argument("implicit_w requires a test case with wind recovery.");
+        }
     }
 
     dycore_ = std::make_unique<Dynamics::DynamicalCore>(config_,
@@ -376,13 +369,15 @@ Model::ensure_field_cache() {
 
 double
 Model::next_physics_time(double time, double base) const {
+    if (random_forcing_ && time < random_forcing_->end_time()) {
+        return Utils::next_physics_time(time, base, 1, 0);
+    }
     return Utils::next_physics_time(time, base, radiation_ ? rad_freq_in_steps_ : 0,
         enable_surface_process_ ? surface_process_steps_ : 0);
 }
 
 Real
 Model::enable_gradual_steps(Real dt) {
-    gradual_steps_ = true;
     return turbulence_ ? turbulence_->prepare_diffusion_step(state_, dt) : real(0);
 }
 
@@ -400,8 +395,10 @@ Model::run_step(VVM::Real dt) {
     size_t current_step = state_.get_step();
     VVM::Real current_time = state_.get_time();
     bool physics_tick = true;
+    Real step_fraction = real(1);
     if (state_.has_field("cfl_dt_ratio")) {
         const auto base = config_.get_value<VVM::Real>("simulation.dt_s");
+        step_fraction = dt / base;
         current_step = static_cast<size_t>(current_time / base);
         physics_tick = current_time == current_step * base;
     }
@@ -452,10 +449,10 @@ Model::run_step(VVM::Real dt) {
         }
     }
 
-    if (random_forcing_) {
+    if (random_forcing_ && physics_tick) {
         VVM::Utils::Timer timer("random_perturbation");
         // P3 exchanges th before the next horizontal stencil.
-        if (random_forcing_->apply(state_) && !p3_) {
+        if (random_forcing_->apply(state_, current_step) && !p3_) {
             auto& th = state_.get_field<3>("th");
             halo_exchanger_.exchange_halos(th);
             bc_manager_.apply_horizontal_bcs(th);
@@ -492,11 +489,11 @@ Model::run_step(VVM::Real dt) {
     if (enable_surface_process_) {
         const bool is_compute_step =
             physics_tick && Utils::is_process_step(current_step, surface_process_steps_);
-        const bool integrate_rain = gradual_steps_ && land_ && p3_;
         if (is_compute_step) {
-            if (land_ && (!integrate_rain || current_time == 0)) {
+            // VVM updates Noah before applying the first fluxes of each interval.
+            if (land_) {
                 VVM::Utils::Timer timer("land");
-                land_->run(surface_process_s_, /*fluxes_only=*/integrate_rain);
+                land_->run(surface_process_s_);
             }
             VVM::Utils::Timer timer("surface");
             surface_->compute_coefficients(state_);
@@ -516,14 +513,10 @@ Model::run_step(VVM::Real dt) {
             }
         }
 
-        // Use the same heat, moisture and stress coefficients for the entire interval.
-        // The completed rain integral drives Noah for the next set of fluxes.
-        if (integrate_rain) {
+        // Save this step's precipitation for the next Noah call.
+        if (land_ && p3_) {
             VVM::Utils::Timer timer("land");
-            land_->accumulate_precipitation(dt, surface_process_s_);
-            if (std::fmod(current_time + dt, surface_process_s_) == 0) {
-                land_->run(surface_process_s_);
-            }
+            land_->accumulate_precipitation(dt);
         }
     }
 
@@ -698,7 +691,7 @@ Model::run_step(VVM::Real dt) {
             if (area_mean_nudging_) {
                 area_mean_nudging_->apply_uvtopmn(state_, dt);
             }
-            dycore_->compute_wind_fields();
+            dycore_->compute_wind_fields(step_fraction);
         }
         if (sponge_layer_ && sponge_layer_->uses_implicit_momentum()) {
             VVM::Utils::Timer timer("implicit_momentum_sponge");

@@ -104,7 +104,7 @@ ImplicitMomentumSponge::solve_column(Core::Field<3>& increment, Real dt) {
     const int last = lid - int(vertical);
     const auto x = state_.get_field<3>(vertical ? "w" : (di ? "u" : "v")).get_device_data();
     const auto topo = state_.get_field<2>("topo").get_device_data();
-    const auto km = state_.get_field<3>("RKM").get_device_data();
+    const auto kz = state_.get_field<3>("RKZ").get_device_data();
     const auto rho = state_.get_field<1>("rhobar").get_device_data();
     const auto ru = state_.get_field<1>("rhobar_up").get_device_data();
     const auto pres = state_.get_field<1>("pbar").get_device_data();
@@ -148,8 +148,8 @@ ImplicitMomentumSponge::solve_column(Core::Field<3>& increment, Real dt) {
                 Real rhs = 0;
                 if (vertical) {
                     const Real scale = dt / (ru(k) * dzf(k));
-                    lower = k > bottom || bottom == h ? scale * rho(k) * km(k, j, i) / dz(k) : 0;
-                    upper = scale * rho(k + 1) * km(k + 1, j, i) / dz(k + 1);
+                    lower = k > bottom || bottom == h ? scale * rho(k) * kz(k, j, i) / dz(k) : 0;
+                    upper = scale * rho(k + 1) * kz(k + 1, j, i) / dz(k + 1);
                     relax = dt * gamma(k);
                     const Real vmax = cw * dzf(k) / dt;
                     if (limit && relax == 0 && Kokkos::abs(val) > vmax) {
@@ -164,8 +164,8 @@ ImplicitMomentumSponge::solve_column(Core::Field<3>& increment, Real dt) {
                     const Real scale = dt / (rho(k) * dz(k));
                     lower = scale * conductance;
                     conductance = k < lid ? real(0.25) * ru(k) / dzf(k) *
-                                                (km(k, j, i) + km(k, j + dj, i + di) +
-                                                    km(k + 1, j, i) + km(k + 1, j + dj, i + di))
+                                                (kz(k, j, i) + kz(k, j + dj, i + di) +
+                                                    kz(k + 1, j, i) + kz(k + 1, j + dj, i + di))
                                           : 0;
                     upper = scale * conductance;
                     if (surface && k == bottom) {

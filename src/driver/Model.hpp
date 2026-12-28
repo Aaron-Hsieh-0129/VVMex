@@ -70,7 +70,6 @@ private:
     // int surface_freq_in_steps_;
     // int land_freq_in_steps_;
 
-    bool gradual_steps_ = false;
     bool wind_solver_ = true;
     bool enable_surface_process_ = false;
 

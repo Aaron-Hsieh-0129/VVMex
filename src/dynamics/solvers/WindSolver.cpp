@@ -182,18 +182,65 @@ WindSolver::WindSolver(const Core::Grid& grid,
 }
 
 void
-WindSolver::solve(const Core::BoundaryConditionManager& bc_manager) {
+WindSolver::solve(const Core::BoundaryConditionManager& bc_manager, Real step_fraction) {
 
     if (grid_.geometry().kind() != Core::Geometry::GeometryKind::Cartesian) {
 
-        solve_generalized();
+        solve_generalized(step_fraction);
         return;
     }
 
     prepare_cartesian_wind_recovery_inputs(bc_manager);
 
+    const bool implicit = state_.has_field("implicit_w_dt_gamma");
+    if (implicit) {
+        update_cartesian_sponge(step_fraction);
+    }
     solve_w();
+    if (implicit) {
+        apply_implicit_w_sponge(cartesian_sponge_.drag,
+            &xi_topo_ref_.get(state_, "xi_topo"), &eta_topo_ref_.get(state_, "eta_topo"));
+    }
     recover_cartesian_horizontal_wind();
+}
+
+void
+WindSolver::update_cartesian_sponge(Real step_fraction) {
+    auto& storage = cartesian_sponge_;
+    if (!(step_fraction > real(0) && step_fraction <= real(1))) {
+        throw std::invalid_argument("Implicit w sponge requires a step fraction in (0, 1].");
+    }
+    if (storage.fraction == step_fraction) {
+        return;
+    }
+    const int nz = grid_.get_local_total_points_z(), h = grid_.get_halo_cells();
+    if (!storage.drag.data()) {
+        using Profile = Core::Field<1>::ViewType;
+        storage = {Profile("w_drag", nz), Profile("w_scale", nz), Profile("w_lower", nz),
+            Profile("w_diagonal", nz), Profile("w_upper", nz), Profile("w_pivot", nz),
+            Profile("w_normalized_upper", nz)};
+    }
+    storage.fraction = step_fraction;
+    const auto drag = storage.drag, scale = storage.scale;
+    const auto a = storage.lower, b = storage.diagonal, c = storage.upper;
+    const auto pivot = storage.pivot, normalized = storage.normalized_upper;
+    const auto base = state_.get_field<1>("implicit_w_dt_gamma").get_device_data();
+    const auto lower = params_.AGAU.get_device_data(), upper = params_.CGAU.get_device_data();
+    const auto diagonal = params_.BGAU.get_device_data();
+
+    // Divide (1 + dt*gamma) Lh w + Lz w = rhs by 1 + dt*gamma. All Cartesian
+    // columns share the same factors. Keep graph-captured pointers stable.
+    Kokkos::parallel_for("CartesianSpongeFactors", 1, KOKKOS_LAMBDA(int) {
+        for (int k = h; k < nz - h - 1; ++k) {
+            drag(k) = step_fraction * base(k);
+            scale(k) = real(1) / (real(1) + drag(k));
+            a(k) = lower(k) * scale(k);
+            c(k) = upper(k) * scale(k);
+            b(k) = diagonal(k) + (real(1) - scale(k)) * (lower(k) + upper(k));
+            pivot(k) = b(k) - (k == h ? real(0) : a(k) * normalized(k - 1));
+            normalized(k) = c(k) / pivot(k);
+        }
+    });
 }
 
 void
@@ -214,9 +261,11 @@ WindSolver::solve_w() {
     const auto& WRXMU = params_.WRXMU;
     const auto& flex_height_coef_mid = params_.flex_height_coef_mid.get_device_data();
     const auto& flex_height_coef_up = params_.flex_height_coef_up.get_device_data();
-    const auto& AGAU = params_.AGAU.get_device_data();
-    const auto& BGAU = params_.BGAU.get_device_data();
-    const auto& CGAU = params_.CGAU.get_device_data();
+    const auto& c = cartesian_sponge_;
+    const auto scale = c.scale;
+    const auto AGAU = scale.data() ? c.lower : params_.AGAU.get_device_data();
+    const auto BGAU = scale.data() ? c.diagonal : params_.BGAU.get_device_data();
+    const auto CGAU = scale.data() ? c.upper : params_.CGAU.get_device_data();
 
     const auto& rhobar_up = rhobar_up_ref_.get(state_, "rhobar_up").get_device_data();
     const auto& xi = xi_topo_ref_.get(state_, "xi_topo").get_device_data();
@@ -230,8 +279,9 @@ WindSolver::solve_w() {
     Kokkos::parallel_for("Poisson",
         Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, h, h}, {nz - h - 1, ny - h, nx - h}),
         KOKKOS_LAMBDA(int k, int j, int i) {
-            YTEM(k, j, i) = -(eta(k, j, i) - eta(k, j, i - 1)) * rdx() -
-                            (xi(k, j, i) - xi(k, j - 1, i)) * rdy();
+            const Real rhs = -(eta(k, j, i) - eta(k, j, i - 1)) * rdx() -
+                             (xi(k, j, i) - xi(k, j - 1, i)) * rdy();
+            YTEM(k, j, i) = scale.data() ? scale(k) * rhs : rhs;
         });
 
     // Linear extrapolation of initial guess
@@ -254,8 +304,8 @@ WindSolver::solve_w() {
             }
         });
 
-    const auto& bn_new = params_.bn_new.get_device_data();
-    const auto& cn_new = params_.cn_new.get_device_data();
+    const auto bn_new = scale.data() ? c.pivot : params_.bn_new.get_device_data();
+    const auto cn_new = scale.data() ? c.normalized_upper : params_.cn_new.get_device_data();
 #if defined(ENABLE_NCCL)
     cudaStream_t stream = Kokkos::Cuda().cuda_stream();
     if (solve_w_graph_created_) {

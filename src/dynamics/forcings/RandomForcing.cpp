@@ -60,7 +60,7 @@ RandomForcing::initialize(Core::State& state) {
 }
 
 bool
-RandomForcing::apply(Core::State& state) {
+RandomForcing::apply(Core::State& state, size_t base_step) {
     if (!enabled_) {
         return false;
     }
@@ -81,7 +81,7 @@ RandomForcing::apply(Core::State& state) {
     int k_start = k_start_;
     int k_end = k_end_ + 1;
     int seed = seed_;
-    std::uint64_t step = static_cast<std::uint64_t>(state.get_step());
+    std::uint64_t step = static_cast<std::uint64_t>(base_step);
     int global_z_start = grid_.get_local_physical_start_z();
     int global_y_start = grid_.get_local_physical_start_y();
     int global_x_start = grid_.get_local_physical_start_x();

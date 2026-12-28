@@ -1,13 +1,40 @@
 #pragma once
 
+#include "core/Parameters.hpp"
 #include "core/state/State.hpp"
 #include <cstdio>
 #include <stdexcept>
 
 namespace VVM::Driver {
 
-// Opt-in regular latitude/longitude diagnostics. Only the extrema and their
-// indices leave the GPU. Physical fields and solver histories stay untouched.
+struct CourantMetric {
+    Real rdx, rdy;
+    Core::Geometry::GeometryField2D sec_lat;
+    Core::ScalarView rdz;
+    Kokkos::View<Real*> flex;
+
+    CourantMetric(const Core::Grid& grid, const Core::Parameters& params)
+        : rdz(params.rdz), flex(params.flex_height_coef_mid.get_device_data()) {
+        const auto& geom = grid.horizontal_specification().geometry;
+        if (geom.kind != Core::Geometry::GeometryKind::Cartesian &&
+            geom.kind != Core::Geometry::GeometryKind::RegularLatLon) {
+            throw std::invalid_argument("CFL estimates require a Cartesian or regular latitude-longitude grid.");
+        }
+        const Real radius = geom.kind == Core::Geometry::GeometryKind::Cartesian
+            ? real(1) : geom.regular_lat_lon.radius;
+        rdx = grid.get_global_points_x() > 1 ? real(1) / (radius * geom.dq1) : real(0);
+        rdy = grid.get_global_points_y() > 1 ? real(1) / (radius * geom.dq2) : real(0);
+        sec_lat = grid.geometry().device_view(Core::Geometry::HorizontalLocation::U)
+                      .sqrt_g_g_contra.a11;
+    }
+
+    KOKKOS_INLINE_FUNCTION
+    Real rate(int k, int j, int i, Real u, Real v, Real w) const {
+        return Kokkos::abs(u) * rdx * sec_lat(j, i) + Kokkos::abs(v) * rdy +
+               Kokkos::abs(w) * rdz() * flex(k);
+    }
+};
+
 class StabilityDiagnostics {
 public:
     enum class Stage { BeforeP3, AfterP3, BeforeWind, AfterWind };
@@ -51,10 +78,9 @@ private:
         using value_type = Peaks;
         Stage stage;
         int h, x0, y0, nx, ny;
-        Real dt, rdx, rdy;
-        Core::Geometry::GeometryField2D sec_lat;
-        Kokkos::View<Real> rdz;
-        Kokkos::View<Real*> flex, pi;
+        Real dt;
+        CourantMetric metric;
+        Kokkos::View<Real*> pi;
         Kokkos::View<Real***> th, u, v, w;
         Snapshot previous;
 
@@ -89,11 +115,7 @@ private:
             }
 
             const Real wind[3] = {u(k, j, i), v(k, j, i), w(k, j, i)};
-            // Same positive-face Courant sum as tools/check_era5_5km.py,
-            // using the model's local vertical stretch and spherical metric.
-            const Real c =
-                dt * (Kokkos::abs(wind[0]) * rdx * sec_lat(j, i) + Kokkos::abs(wind[1]) * rdy +
-                         Kokkos::abs(wind[2]) * rdz() * flex(k));
+            const Real c = dt * metric.rate(k, j, i, wind[0], wind[1], wind[2]);
             result.add(CFL, c, cell);
             for (int a = 0; a < 3; ++a) {
                 result.add(U + a, Kokkos::abs(wind[a]), cell);
@@ -125,11 +147,8 @@ public:
     void
     report(Stage stage, const Core::State& state, const Core::Parameters& params, Real dt) {
         const auto& grid = state.get_grid();
-        const auto& geom = grid.horizontal_specification().geometry;
-        const auto radius = geom.regular_lat_lon.radius;
         const int h = grid.get_halo_cells();
         const int nx = grid.get_global_points_x(), ny = grid.get_global_points_y();
-        const auto metric = grid.geometry().device_view(Core::Geometry::HorizontalLocation::U);
         const Scan scan{stage,
             h,
             grid.get_local_physical_start_x(),
@@ -137,11 +156,7 @@ public:
             nx,
             ny,
             dt,
-            real(1) / (radius * geom.dq1),
-            real(1) / (radius * geom.dq2),
-            metric.sqrt_g_g_contra.a11,
-            params.rdz,
-            params.flex_height_coef_mid.get_device_data(),
+            CourantMetric(grid, params),
             state.get_field<1>("pibar").get_device_data(),
             state.get_field<3>("th").get_device_data(),
             state.get_field<3>("u").get_device_data(),

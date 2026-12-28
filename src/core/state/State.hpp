@@ -776,6 +776,14 @@ public:
         return fields_.find(name) != fields_.end();
     }
 
+    void record_initial_field(const std::string& name) {
+        initial_fields_.push_back(name);
+    }
+
+    bool read_initial_field(const std::string& name) const {
+        return std::find(initial_fields_.begin(), initial_fields_.end(), name) != initial_fields_.end();
+    }
+
     const AnyField*
     find_any(const std::string& name) const {
         auto it = fields_.find(name);
@@ -811,6 +819,7 @@ public:
 private:
     const Utils::ConfigurationManager& config_ref_;
     const Grid& grid_;
+    std::vector<std::string> initial_fields_;
     std::unordered_map<std::string, AnyField> fields_;
     std::vector<std::string> tracer_names_;
     std::vector<std::string> tracer_source_targets_;

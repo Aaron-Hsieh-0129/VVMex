@@ -1486,6 +1486,7 @@ def main():
 
     input_files = [
         config_data.get("initial_conditions", {}).get("source_file", ""),
+        config_data.get("initial_conditions", {}).get("surface_file", ""),
         config_data.get("netcdf_reader", {}).get("source_file", ""),
     ]
     microphysics = config_data.get("physics", {}).get("microphysics", {})

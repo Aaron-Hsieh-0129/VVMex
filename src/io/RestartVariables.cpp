@@ -163,6 +163,8 @@ infer_restart_variables(const Utils::ConfigurationManager& config, const Core::S
                  "canopy",
                  "snwdph",
                  "sneqv",
+                 "noah_rain_mass",
+                 "noah_snow_mass",
                  "zorl",
                  "cmx",
                  "chx",
@@ -179,6 +181,12 @@ bool
 resolve_canonical_restart_variables(RestartVariables& variables,
     const Core::Grid& grid,
     const std::function<bool(const std::string&)>& contains) {
+    // Legacy Noah checkpoints predate the precipitation histories.
+    auto& surface = variables.vars_2d;
+    for (const auto* name : {"noah_rain_mass", "noah_snow_mass"}) {
+        const auto entry = std::find(surface.begin(), surface.end(), name);
+        if (entry != surface.end() && !contains(name)) surface.erase(entry);
+    }
     using namespace Core::Geometry;
     if (grid.geometry().kind() == GeometryKind::Cartesian) {
         return false;

@@ -430,6 +430,12 @@ run_tests() {
     velocity["damp_horizontal_vort"] = false;
     velocity["vertical_velocity_profile"] = "implicit_w";
     check_validation(directory, "rll_implicit_w", with_velocity, 1, true);
+    velocity["vertical_velocity_rate_s_inv"] = 0.1;
+    check_validation(directory, "rll_fixed_w_rate", with_velocity, 1, true);
+    velocity["vertical_velocity_rate_s_inv"] = 0.;
+    check_validation(directory, "bad_implicit_w_rate", with_velocity, 1, false,
+        "vertical_velocity_rate_s_inv");
+    velocity.erase("vertical_velocity_rate_s_inv");
     velocity["vertical_velocity_profile"] = "typo";
     check_validation(directory, "bad_vertical_profile", with_velocity, 1, false,
         "vertical_velocity_profile");
