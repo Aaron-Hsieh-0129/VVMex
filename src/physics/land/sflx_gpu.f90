@@ -291,7 +291,8 @@ end subroutine check_boundary
             real(kind=kind_phys), dimension(nsold) :: ciin, dmax, &
                ai, bi, ci, part
                
-            real(kind=kind_phys), dimension(nsoil) :: rhsttin, &
+            ! Use a constant extent so NVFORTRAN can allocate private arrays per vector lane.
+            real(kind=kind_phys), dimension(nsold) :: rhsttin, &
                rhstsin, stsoil, et1, rtdis, zsoil, rhstt, sice, sh2oa, &
                sh2ofg, rhsts, stcf
 
@@ -373,6 +374,8 @@ end subroutine check_boundary
 !
 !===> ...  begin here
 !
+
+         if (nsoil < 2 .or. nsoil > nsold) error stop "sflx_gpu: soil layer count outside supported range"
 
          !$acc parallel loop gang vector collapse(2) private(bexp, cfactr, cmcmax, &
          !$acc&         csoil, czil, df1, df1a, dksat, dwsat, dsoil, dtot, frcsno, &
@@ -487,7 +490,7 @@ end subroutine check_boundary
 !           set sea-ice layers of equal thickness and sum to 3 meters
             !$acc loop seq
             do kz = 1, nsoil
-               zsoil(kz) = -3.0*float(kz)/float(nsoil)
+               zsoil(kz) = -3.0_kind_phys*real(kz, kind_phys)/real(nsoil, kind_phys)
             end do
 
          else
@@ -1672,7 +1675,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%dox
                            end do                                                         !%dox
                                                                                           !%dox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%dox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%dox
                         end do                                                            !%dox
                                                                                           !%dox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%dox
@@ -2137,7 +2140,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%dox
                            end do                                                         !%dox
                                                                                           !%dox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%dox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%dox
                         end do                                                            !%dox
                                                                                           !%dox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%dox
@@ -2601,7 +2604,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%dox
                            end do                                                         !%dox
                                                                                           !%dox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%dox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%dox
                         end do                                                            !%dox
                                                                                           !%dox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%dox
@@ -3149,7 +3152,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%dox
                            end do                                                         !%dox
                                                                                           !%dox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%dox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%dox
                         end do                                                            !%dox
                                                                                           !%dox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%dox
@@ -3621,7 +3624,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%dox
                            end do                                                         !%dox
                                                                                           !%dox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%dox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%dox
                         end do                                                            !%dox
                                                                                           !%dox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%dox
@@ -4091,7 +4094,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%dox
                            end do                                                         !%dox
                                                                                           !%dox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%dox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%dox
                         end do                                                            !%dox
                                                                                           !%dox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%dox
@@ -6340,7 +6343,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%iox
                            end do                                                         !%iox
                                                                                           !%iox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%iox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%iox
                         end do                                                            !%iox
                                                                                           !%iox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%iox
@@ -6812,7 +6815,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%iox
                            end do                                                         !%iox
                                                                                           !%iox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%iox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%iox
                         end do                                                            !%iox
                                                                                           !%iox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%iox
@@ -7282,7 +7285,7 @@ end subroutine check_boundary
                               k = k*j1                                                    !%iox
                            end do                                                         !%iox
                                                                                           !%iox
-                           sum = sum + (acrt**(cvfrz - j))/float(k)                       !%iox
+                           sum = sum + (acrt**(cvfrz - j))/real(k, kind_phys)             !%iox
                         end do                                                            !%iox
                                                                                           !%iox
                         fcr = 1.0 - exp(-acrt)*sum                                        !%iox
