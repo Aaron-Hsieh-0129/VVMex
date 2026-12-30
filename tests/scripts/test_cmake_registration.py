@@ -68,8 +68,10 @@ add_subdirectory("{ROOT.as_posix()}/tests" tests)
             self.assertIn("OMP_NUM_THREADS=set:2", vertical["ENVIRONMENT_MODIFICATION"])
 
             dynamics = registry(RLL=True)
+            pcg_dynamics = {"test_barotropic_jet_pcg", "test_rll_mountain_pcg"}
             self.assertEqual(set(dynamics) - set(default),
-                             {"test_barotropic_jet_shared_model", "test_rll_mountain_shared_model"})
+                             {"test_barotropic_jet_shared_model", "test_rll_mountain_shared_model"}
+                             | pcg_dynamics)
             for name in set(dynamics) - set(default):
                 p = props(dynamics[name])
                 self.assertIn("rll", p["LABELS"])
@@ -125,13 +127,22 @@ add_subdirectory("{ROOT.as_posix()}/tests" tests)
             self.assertNotIn("test_rll_bp5_history", bp5)
             both = registry(RLL=True, BP5=True)
             self.assertIn("test_rll_bp5_history", both)
+            pcg_restart = {"test_rll_bp5_restart_pcg", "test_wind_restart_modes_pcg"}
+            for name in pcg_restart:
+                self.assertNotIn(name, bp5)
+                self.assertNotIn(name, dynamics)
+                self.assertIn("restart", props(both[name])["LABELS"])
+            for name in pcg_dynamics | pcg_restart:
+                self.assertIn("pcg", props(both[name])["LABELS"])
+                self.assertIn("--pcg", both[name]["command"])
+            self.assertEqual(props(both["test_rll_bp5_restart_pcg"])["PROCESSORS"], 4)
 
             all_gpu = registry(gpu=True, RLL=True, RLL_PHYSICS=True,
                                BP5=True, SST=True, PHYSICS=True, MULTIRANK=True, CLEO=True)
             for name in ("test_cleo_interface", "test_cleo_coupling_rain", "test_cleo_model"):
                 self.assertEqual(props(all_gpu[name])["RESOURCE_LOCK"], ["gpu"])
             self.assertNotIn("RESOURCE_LOCK", props(all_gpu["Prep_cleo_rain"]))
-            for name in added | (set(dynamics) - set(default)):
+            for name in added | (set(dynamics) - set(default)) | pcg_restart:
                 self.assertEqual(props(all_gpu[name])["RESOURCE_LOCK"], ["gpu"])
             chunks = all_gpu["test_p3_column_chunks_r2"]
             self.assertEqual(chunks["command"][-2:], ["--ranks", "2"])
