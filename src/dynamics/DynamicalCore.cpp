@@ -536,13 +536,15 @@ DynamicalCore::compute_zeta_vertical_structure(Core::State& state) const {
     Kokkos::parallel_for("zeta_downward_integration",
         Kokkos::MDRangePolicy<Kokkos::Rank<2>>({h, h}, {ny - h, nx - h}),
         KOKKOS_LAMBDA(const int j, const int i) {
-            // The for-loop inside is to prevent racing condition because lower layers depend on upper layers.
+            Real zeta = zeta_data(nz - h - 1, j, i);
+#if defined(__CUDACC__)
+#pragma unroll 8
+#endif
             for (int k = nz - h - 2; k >= h - 1; --k) {
-                // zeta_data(k,j,i) = zeta_data(k+1,j,i) + rhs_data(k,j,i) * -dz / flex_height_coef_up(k);
-                zeta_data(k, j, i) =
-                    zeta_data(k + 1, j, i) +
-                    (xi(k, j, i + 1) - xi(k, j, i)) * rdx() * dz / (flex_height_coef_up(k)) -
-                    (eta(k, j + 1, i) - eta(k, j, i)) * rdy() * dz / (flex_height_coef_up(k));
+                zeta = zeta +
+                    (xi(k, j, i + 1) - xi(k, j, i)) * rdx() * dz / flex_height_coef_up(k) -
+                    (eta(k, j + 1, i) - eta(k, j, i)) * rdy() * dz / flex_height_coef_up(k);
+                zeta_data(k, j, i) = zeta;
             }
             // WARNING: NK3 has a upward integration in original VVM code.
             // zeta_data(nz-h,j,i) = zeta_data(nz-h-1,j,i) + rhs_data(nz-h-1,j,i) * dz / flex_height_coef_up(nz-h-1);

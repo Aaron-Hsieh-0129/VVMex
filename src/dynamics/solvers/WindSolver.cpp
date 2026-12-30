@@ -17,6 +17,27 @@
 namespace VVM {
 namespace Dynamics {
 
+namespace {
+constexpr int columns_per_team = 64;
+
+// Each thread solves one column. The last forward value stays in a register and
+// earlier levels are interleaved across the team for contiguous accesses.
+size_t
+column_scratch_bytes(int nz, int h) {
+#if defined(KOKKOS_ENABLE_CUDA)
+    const int levels = nz - 2 * h - 2;
+    if (levels <= 0) {
+        return 0;
+    }
+    const size_t bytes = size_t(levels) * columns_per_team * sizeof(Real);
+    if (bytes <= size_t(Kokkos::TeamPolicy<>::scratch_size_max(0))) {
+        return bytes;
+    }
+#endif
+    return 0;
+}
+} // namespace
+
 WindSolver::~WindSolver() {
 #if defined(ENABLE_NCCL)
     int device = -1;
@@ -132,7 +153,10 @@ WindSolver::WindSolver(const Core::Grid& grid,
     if (w_solver_method_ == WSolverMethod::TRIDIAGONAL) {
         const int h = grid_.get_halo_cells();
         const size_t ncols = static_cast<size_t>(ny - 2 * h) * static_cast<size_t>(nx - 2 * h);
-        tri_tmp_ = Kokkos::View<VVM::Real**>("tri_tmp", ncols, nz);
+        // Fall back to a global workspace on CPUs and for tall columns.
+        if (!column_scratch_bytes(nz, h)) {
+            tri_tmp_ = Kokkos::View<VVM::Real**>("tri_tmp", ncols, nz);
+        }
     }
 
     if (!state_.has_field("utop_mean_tmp")) {
@@ -330,6 +354,7 @@ WindSolver::solve_w() {
     }
 
     if (w_solver_method_ == WSolverMethod::TRIDIAGONAL) {
+        const size_t scratch_bytes = column_scratch_bytes(nz, h);
         for (int iter = 0; iter < iter_num; iter++) {
             {
                 const int jlo = h, jhi = ny - h;
@@ -341,41 +366,70 @@ WindSolver::solve_w() {
 
                 const int nj = jhi - jlo, ni = ihi - ilo;
                 const int ncols = nj * ni;
-                auto tmp = tri_tmp_;
+                const auto solve_column = KOKKOS_LAMBDA(int idx, Real* column, size_t stride) {
+                    const int j = jlo + idx / ni;
+                    const int i = ilo + idx % ni;
 
-                Kokkos::parallel_for("fused_tridiagonal_solver",
-                    Kokkos::RangePolicy<>(0, ncols),
-                    KOKKOS_LAMBDA(const int idx) {
-                        const int j = jlo + idx / ni;
-                        const int i = ilo + idx % ni;
+                    // Forward elimination. Keep division to preserve rounding.
+                    Real forward =
+                        (WRXMU() * P(h, j, i) + (P(h, j, i + 1) + P(h, j, i - 1)) * rdx2() +
+                            (P(h, j + 1, i) + P(h, j - 1, i)) * rdy2() + YTEM(h, j, i)) /
+                        BGAU(h);
+#if defined(__CUDACC__)
+#pragma unroll 8
+#endif
+                    for (int k = h + 1; k <= nz - h - 2; k++) {
+                        column[(k - h - 1) * stride] = forward;
+                        const VVM::Real rhs_k =
+                            WRXMU() * P(k, j, i) + (P(k, j, i + 1) + P(k, j, i - 1)) * rdx2() +
+                            (P(k, j + 1, i) + P(k, j - 1, i)) * rdy2() + YTEM(k, j, i);
+                        forward = (rhs_k - AGAU(k) * forward) / bn_new(k);
+                    }
 
-                        // Keep division here: reciprocal multiplication changes rounding
-                        // and the wind difference grows across model steps.
-                        // Forward elimination
-                        tmp(idx, h) =
-                            (WRXMU() * P(h, j, i) + (P(h, j, i + 1) + P(h, j, i - 1)) * rdx2() +
-                                (P(h, j + 1, i) + P(h, j - 1, i)) * rdy2() + YTEM(h, j, i)) /
-                            BGAU(h);
-                        for (int k = h + 1; k <= nz - h - 2; k++) {
-                            const VVM::Real rhs_k =
-                                WRXMU() * P(k, j, i) + (P(k, j, i + 1) + P(k, j, i - 1)) * rdx2() +
-                                (P(k, j + 1, i) + P(k, j - 1, i)) * rdy2() + YTEM(k, j, i);
-                            tmp(idx, k) = (rhs_k - AGAU(k) * tmp(idx, k - 1)) / bn_new(k);
-                        }
+                    // Backward substitution
+                    Real pm_next = forward;
+                    C(nz - h - 2, j, i) = pm_next / rhobar_up(nz - h - 2);
+#if defined(__CUDACC__)
+#pragma unroll 8
+#endif
+                    for (int k = nz - h - 3; k >= h; k--) {
+                        const VVM::Real pm_k = column[(k - h) * stride] - cn_new(k) * pm_next;
+                        C(k, j, i) = pm_k / rhobar_up(k);
+                        pm_next = pm_k;
+                    }
 
-                        // Backward substitution
-                        VVM::Real pm_next = tmp(idx, nz - h - 2);
-                        C(nz - h - 2, j, i) = pm_next / rhobar_up(nz - h - 2);
-                        for (int k = nz - h - 3; k >= h; k--) {
-                            const VVM::Real pm_k = tmp(idx, k) - cn_new(k) * pm_next;
-                            C(k, j, i) = pm_k / rhobar_up(k);
-                            pm_next = pm_k;
-                        }
+                    // Rigid lid and surface.
+                    C(h - 1, j, i) = real(0.0);
+                    C(nz - h - 1, j, i) = real(0.0);
+                };
 
-                        // Rigid lid / surface, as the old copy_w_to_w3dn pass did.
-                        C(h - 1, j, i) = real(0.0);
-                        C(nz - h - 1, j, i) = real(0.0);
-                    });
+                // Pass the closure as kernel arguments. Kokkos' constant-memory
+                // staging synchronizes an event, which is illegal during graph capture.
+                constexpr auto light = Kokkos::Experimental::WorkItemProperty::HintLightWeight;
+                if (scratch_bytes) {
+                    using Team = Kokkos::TeamPolicy<>;
+                    const int teams = (ncols + columns_per_team - 1) / columns_per_team;
+                    Team policy(teams, columns_per_team);
+                    policy.set_scratch_size(0, Kokkos::PerTeam(scratch_bytes));
+                    Kokkos::parallel_for("fused_tridiagonal_solver_scratch",
+                        Kokkos::Experimental::require(policy, light),
+                        KOKKOS_LAMBDA(const Team::member_type& team) {
+                            auto* storage = static_cast<Real*>(
+                                team.team_shmem().get_shmem(scratch_bytes));
+                            const int idx = team.league_rank() * columns_per_team + team.team_rank();
+                            if (idx < ncols) {
+                                solve_column(idx, storage + team.team_rank(), columns_per_team);
+                            }
+                        });
+                }
+                else {
+                    const auto tmp = tri_tmp_;
+                    Kokkos::parallel_for("fused_tridiagonal_solver",
+                        Kokkos::Experimental::require(Kokkos::RangePolicy<>(0, ncols), light),
+                        KOKKOS_LAMBDA(int idx) {
+                            solve_column(idx, &tmp(idx, h), tmp.stride_1());
+                        });
+                }
             }
             exchange_w_solver_faces(*cur);
         }
@@ -559,13 +613,18 @@ WindSolver::integrate_uv_from_top() {
         KOKKOS_LAMBDA(const int j, const int i) {
             // Preserve the original arithmetic and serial column dependency.
             // Cartesian conventions: xi = omega^1, eta = -omega^2.
+            Real u_prev = u(nz - h - 1, j, i);
+            Real v_prev = v(nz - h - 1, j, i);
+#if defined(__CUDACC__)
+#pragma unroll 8
+#endif
             for (int k = nz - h - 2; k >= h - 1; --k) {
-                u(k, j, i) =
-                    u(k + 1, j, i) - ((w(k, j, i + 1) - w(k, j, i)) * rdx() - eta(k, j, i)) * dz() /
-                                         flex_height_coef_up(k);
-                v(k, j, i) =
-                    v(k + 1, j, i) - ((w(k, j + 1, i) - w(k, j, i)) * rdy() - xi(k, j, i)) * dz() /
-                                         flex_height_coef_up(k);
+                u_prev -= ((w(k, j, i + 1) - w(k, j, i)) * rdx() - eta(k, j, i)) * dz() /
+                          flex_height_coef_up(k);
+                v_prev -= ((w(k, j + 1, i) - w(k, j, i)) * rdy() - xi(k, j, i)) * dz() /
+                          flex_height_coef_up(k);
+                u(k, j, i) = u_prev;
+                v(k, j, i) = v_prev;
             }
 
             // Preserve VVMex's upward integration into the first upper ghost.
