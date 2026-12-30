@@ -997,8 +997,8 @@ HaloExchanger::exchange_face_halos_impl(FieldT& first, FieldT* second, int depth
     }
     assert(h > 0 && h <= offset);
 
-    // The general path handles local periodic copies and reduced dimensions.
-    if (is_single_rank_ || grid_ref_.is_singleton_x() || grid_ref_.is_singleton_y()) {
+    // The general path handles reduced dimensions.
+    if (grid_ref_.is_singleton_x() || grid_ref_.is_singleton_y()) {
         exchange_halos_impl(first, depth);
         if (second) {
             exchange_halos_impl(*second, depth);
@@ -1020,74 +1020,71 @@ HaloExchanger::exchange_face_halos_impl(FieldT& first, FieldT* second, int depth
     assert(2 * count_x <= send_x_right_.extent(0));
     assert(2 * count_y <= send_y_top_.extent(0));
 
-    auto send_l = send_x_left_;
-    auto send_r = send_x_right_;
-    auto send_b = send_y_bottom_;
-    auto send_t = send_y_top_;
-    auto recv_l = recv_x_left_;
-    auto recv_r = recv_x_right_;
-    auto recv_b = recv_y_bottom_;
-    auto recv_t = recv_y_top_;
-
-    using FlatPolicy = Kokkos::RangePolicy<ExecSpace, Kokkos::IndexType<size_t>>;
-    Kokkos::parallel_for("pack_solver_x_faces",
-        FlatPolicy(exec_space_, 0, count_x),
-        KOKKOS_LAMBDA(size_t idx) {
-            const size_t pos = idx % stride_x;
-            const int i_h = static_cast<int>(pos % h);
-            const int j = offset + static_cast<int>((pos / h) % ny_phys);
-            const int k = static_cast<int>(pos / (static_cast<size_t>(h) * ny_phys));
-            const auto data = idx < stride_x ? first_data : second_data;
-            send_l(idx) = Detail::SolverFaceAccess<Dim>::get(data, k, j, offset + i_h);
-            send_r(idx) =
-                Detail::SolverFaceAccess<Dim>::get(data, k, j, offset + nx_phys - h + i_h);
-        });
-    Kokkos::parallel_for("pack_solver_y_faces",
-        FlatPolicy(exec_space_, 0, count_y),
-        KOKKOS_LAMBDA(size_t idx) {
-            const size_t pos = idx % stride_y;
-            const int i = offset + static_cast<int>(pos % nx_phys);
-            const int j_h = static_cast<int>((pos / nx_phys) % h);
-            const int k = static_cast<int>(pos / (static_cast<size_t>(nx_phys) * h));
-            const auto data = idx < stride_y ? first_data : second_data;
-            send_b(idx) = Detail::SolverFaceAccess<Dim>::get(data, k, offset + j_h, i);
-            send_t(idx) =
-                Detail::SolverFaceAccess<Dim>::get(data, k, offset + ny_phys - h + j_h, i);
-        });
-
     const int my_rank = grid_ref_.get_mpi_rank();
     const int left = neighbor_left_, right = neighbor_right_;
     const int bottom = neighbor_bottom_, top = neighbor_top_;
-    const bool self_x = left == my_rank && right == my_rank;
-    const bool self_y = bottom == my_rank && top == my_rank;
+    const bool self_x = is_single_rank_ || (left == my_rank && right == my_rank);
+    const bool self_y = is_single_rank_ || (bottom == my_rank && top == my_rank);
     const bool same_x = left != MPI_PROC_NULL && left == right && !self_x;
     const bool same_y = bottom != MPI_PROC_NULL && bottom == top && !self_y;
 
-    if (self_x) {
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_l, std::make_pair(size_t(0), count_x)),
-            Kokkos::subview(send_r, std::make_pair(size_t(0), count_x)));
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_r, std::make_pair(size_t(0), count_x)),
-            Kokkos::subview(send_l, std::make_pair(size_t(0), count_x)));
-    }
-    else if (same_x) {
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(send_r, std::make_pair(count_x, 2 * count_x)),
-            Kokkos::subview(send_l, std::make_pair(size_t(0), count_x)));
-    }
-    if (self_y) {
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_b, std::make_pair(size_t(0), count_y)),
-            Kokkos::subview(send_t, std::make_pair(size_t(0), count_y)));
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_t, std::make_pair(size_t(0), count_y)),
-            Kokkos::subview(send_b, std::make_pair(size_t(0), count_y)));
-    }
-    else if (same_y) {
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(send_t, std::make_pair(count_y, 2 * count_y)),
-            Kokkos::subview(send_b, std::make_pair(size_t(0), count_y)));
+    // Two-rank axes send [positive face, negative face] to the same peer.
+    // Address the two halves directly, including the reversal on receipt.
+    auto* send_r = send_x_right_.data();
+    auto* send_l = same_x ? send_r + count_x : send_x_left_.data();
+    auto* send_t = send_y_top_.data();
+    auto* send_b = same_y ? send_t + count_y : send_y_bottom_.data();
+    auto* recv_l = same_x ? recv_x_right_.data() : recv_x_left_.data();
+    auto* recv_r = recv_x_right_.data() + (same_x ? count_x : 0);
+    auto* recv_b = same_y ? recv_y_top_.data() : recv_y_bottom_.data();
+    auto* recv_t = recv_y_top_.data() + (same_y ? count_y : 0);
+
+    // Faces exclude corners, so both axes can read the interior concurrently.
+    // Local periodic neighbors go straight to their ghosts without staging.
+    using Access = Detail::SolverFaceAccess<Dim>;
+    using FlatPolicy = Kokkos::RangePolicy<ExecSpace, Kokkos::IndexType<size_t>,
+        Kokkos::Experimental::WorkItemProperty::HintLightWeight_t>;
+    Kokkos::parallel_for("pack_solver_faces",
+        FlatPolicy(exec_space_, 0, count_x + count_y),
+        KOKKOS_LAMBDA(size_t idx) {
+            if (idx < count_x) {
+                const size_t pos = idx % stride_x;
+                const int i_h = static_cast<int>(pos % h);
+                const int j = offset + static_cast<int>((pos / h) % ny_phys);
+                const int k = static_cast<int>(pos / (static_cast<size_t>(h) * ny_phys));
+                const auto data = idx < stride_x ? first_data : second_data;
+                const Real lo = Access::get(data, k, j, offset + i_h);
+                const Real hi = Access::get(data, k, j, offset + nx_phys - h + i_h);
+                if (self_x) {
+                    Access::put(data, k, j, offset - h + i_h, hi);
+                    Access::put(data, k, j, offset + nx_phys + i_h, lo);
+                }
+                else {
+                    send_l[idx] = lo;
+                    send_r[idx] = hi;
+                }
+            }
+            else {
+                idx -= count_x;
+                const size_t pos = idx % stride_y;
+                const int i = offset + static_cast<int>(pos % nx_phys);
+                const int j_h = static_cast<int>((pos / nx_phys) % h);
+                const int k = static_cast<int>(pos / (static_cast<size_t>(nx_phys) * h));
+                const auto data = idx < stride_y ? first_data : second_data;
+                const Real lo = Access::get(data, k, offset + j_h, i);
+                const Real hi = Access::get(data, k, offset + ny_phys - h + j_h, i);
+                if (self_y) {
+                    Access::put(data, k, offset - h + j_h, i, hi);
+                    Access::put(data, k, offset + ny_phys + j_h, i, lo);
+                }
+                else {
+                    send_b[idx] = lo;
+                    send_t[idx] = hi;
+                }
+            }
+        });
+    if (is_single_rank_) {
+        return;
     }
 
     // Both payloads are ready. A single group removes the X-to-Y communication
@@ -1095,83 +1092,69 @@ HaloExchanger::exchange_face_halos_impl(FieldT& first, FieldT* second, int depth
     ncclGroupStart();
     if (!self_x) {
         if (same_x) {
-            ncclSend(send_r.data(), 2 * count_x, VVM_NCCL_REAL, right, nccl_comm_, stream_);
-            ncclRecv(recv_r.data(), 2 * count_x, VVM_NCCL_REAL, left, nccl_comm_, stream_);
+            ncclSend(send_r, 2 * count_x, VVM_NCCL_REAL, right, nccl_comm_, stream_);
+            ncclRecv(recv_l, 2 * count_x, VVM_NCCL_REAL, left, nccl_comm_, stream_);
         }
         else {
             if (right != MPI_PROC_NULL) {
-                ncclSend(send_r.data(), count_x, VVM_NCCL_REAL, right, nccl_comm_, stream_);
-                ncclRecv(recv_r.data(), count_x, VVM_NCCL_REAL, right, nccl_comm_, stream_);
+                ncclSend(send_r, count_x, VVM_NCCL_REAL, right, nccl_comm_, stream_);
+                ncclRecv(recv_r, count_x, VVM_NCCL_REAL, right, nccl_comm_, stream_);
             }
             if (left != MPI_PROC_NULL) {
-                ncclSend(send_l.data(), count_x, VVM_NCCL_REAL, left, nccl_comm_, stream_);
-                ncclRecv(recv_l.data(), count_x, VVM_NCCL_REAL, left, nccl_comm_, stream_);
+                ncclSend(send_l, count_x, VVM_NCCL_REAL, left, nccl_comm_, stream_);
+                ncclRecv(recv_l, count_x, VVM_NCCL_REAL, left, nccl_comm_, stream_);
             }
         }
     }
     if (!self_y) {
         if (same_y) {
-            ncclSend(send_t.data(), 2 * count_y, VVM_NCCL_REAL, top, nccl_comm_, stream_);
-            ncclRecv(recv_t.data(), 2 * count_y, VVM_NCCL_REAL, bottom, nccl_comm_, stream_);
+            ncclSend(send_t, 2 * count_y, VVM_NCCL_REAL, top, nccl_comm_, stream_);
+            ncclRecv(recv_b, 2 * count_y, VVM_NCCL_REAL, bottom, nccl_comm_, stream_);
         }
         else {
             if (top != MPI_PROC_NULL) {
-                ncclSend(send_t.data(), count_y, VVM_NCCL_REAL, top, nccl_comm_, stream_);
-                ncclRecv(recv_t.data(), count_y, VVM_NCCL_REAL, top, nccl_comm_, stream_);
+                ncclSend(send_t, count_y, VVM_NCCL_REAL, top, nccl_comm_, stream_);
+                ncclRecv(recv_t, count_y, VVM_NCCL_REAL, top, nccl_comm_, stream_);
             }
             if (bottom != MPI_PROC_NULL) {
-                ncclSend(send_b.data(), count_y, VVM_NCCL_REAL, bottom, nccl_comm_, stream_);
-                ncclRecv(recv_b.data(), count_y, VVM_NCCL_REAL, bottom, nccl_comm_, stream_);
+                ncclSend(send_b, count_y, VVM_NCCL_REAL, bottom, nccl_comm_, stream_);
+                ncclRecv(recv_b, count_y, VVM_NCCL_REAL, bottom, nccl_comm_, stream_);
             }
         }
     }
     ncclGroupEnd();
 
-    if (same_x) {
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_l, std::make_pair(size_t(0), count_x)),
-            Kokkos::subview(recv_r, std::make_pair(size_t(0), count_x)));
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_r, std::make_pair(size_t(0), count_x)),
-            Kokkos::subview(recv_r, std::make_pair(count_x, 2 * count_x)));
-    }
-    if (same_y) {
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_b, std::make_pair(size_t(0), count_y)),
-            Kokkos::subview(recv_t, std::make_pair(size_t(0), count_y)));
-        Kokkos::deep_copy(exec_space_,
-            Kokkos::subview(recv_t, std::make_pair(size_t(0), count_y)),
-            Kokkos::subview(recv_t, std::make_pair(count_y, 2 * count_y)));
-    }
-
-    Kokkos::parallel_for("unpack_solver_x_faces",
-        FlatPolicy(exec_space_, 0, count_x),
+    const size_t remote_x = self_x ? 0 : count_x;
+    const size_t remote_y = self_y ? 0 : count_y;
+    Kokkos::parallel_for("unpack_solver_faces",
+        FlatPolicy(exec_space_, 0, remote_x + remote_y),
         KOKKOS_LAMBDA(size_t idx) {
-            const size_t pos = idx % stride_x;
-            const int i_h = static_cast<int>(pos % h);
-            const int j = offset + static_cast<int>((pos / h) % ny_phys);
-            const int k = static_cast<int>(pos / (static_cast<size_t>(h) * ny_phys));
-            const auto data = idx < stride_x ? first_data : second_data;
-            if (left != MPI_PROC_NULL) {
-                Detail::SolverFaceAccess<Dim>::put(data, k, j, offset - h + i_h, recv_l(idx));
+            if (idx < remote_x) {
+                const size_t pos = idx % stride_x;
+                const int i_h = static_cast<int>(pos % h);
+                const int j = offset + static_cast<int>((pos / h) % ny_phys);
+                const int k = static_cast<int>(pos / (static_cast<size_t>(h) * ny_phys));
+                const auto data = idx < stride_x ? first_data : second_data;
+                if (left != MPI_PROC_NULL) {
+                    Access::put(data, k, j, offset - h + i_h, recv_l[idx]);
+                }
+                if (right != MPI_PROC_NULL) {
+                    Access::put(data, k, j, offset + nx_phys + i_h, recv_r[idx]);
+                }
             }
-            if (right != MPI_PROC_NULL) {
-                Detail::SolverFaceAccess<Dim>::put(data, k, j, offset + nx_phys + i_h, recv_r(idx));
-            }
-        });
-    Kokkos::parallel_for("unpack_solver_y_faces",
-        FlatPolicy(exec_space_, 0, count_y),
-        KOKKOS_LAMBDA(size_t idx) {
-            const size_t pos = idx % stride_y;
-            const int i = offset + static_cast<int>(pos % nx_phys);
-            const int j_h = static_cast<int>((pos / nx_phys) % h);
-            const int k = static_cast<int>(pos / (static_cast<size_t>(nx_phys) * h));
-            const auto data = idx < stride_y ? first_data : second_data;
-            if (bottom != MPI_PROC_NULL) {
-                Detail::SolverFaceAccess<Dim>::put(data, k, offset - h + j_h, i, recv_b(idx));
-            }
-            if (top != MPI_PROC_NULL) {
-                Detail::SolverFaceAccess<Dim>::put(data, k, offset + ny_phys + j_h, i, recv_t(idx));
+            else {
+                idx -= remote_x;
+                const size_t pos = idx % stride_y;
+                const int i = offset + static_cast<int>(pos % nx_phys);
+                const int j_h = static_cast<int>((pos / nx_phys) % h);
+                const int k = static_cast<int>(pos / (static_cast<size_t>(nx_phys) * h));
+                const auto data = idx < stride_y ? first_data : second_data;
+                if (bottom != MPI_PROC_NULL) {
+                    Access::put(data, k, offset - h + j_h, i, recv_b[idx]);
+                }
+                if (top != MPI_PROC_NULL) {
+                    Access::put(data, k, offset + ny_phys + j_h, i, recv_t[idx]);
+                }
             }
         });
 }

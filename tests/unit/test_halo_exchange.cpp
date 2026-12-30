@@ -245,33 +245,41 @@ main(int argc, char* argv[]) {
                 halo.exchange_halos(right_field, 1);
                 report("LayoutRight depth-1 exchange fills the inner halo", wrong_right(1));
             }
-            fill_right();
-            halo.exchange_face_halos(right_field, 1);
-            int bad_faces = 0;
-            Kokkos::parallel_reduce("check_right_faces",
-                Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, 0, 0}, {nz - h, ny, nx}),
-                KOKKOS_LAMBDA(int k, int j, int i, int& acc) {
-                    const bool physical_j = j >= h && j < ny - h;
-                    const bool physical_i = i >= h && i < nx - h;
-                    const bool x_face = physical_j && (i == h - 1 || i == nx - h);
-                    const bool y_face = physical_i && (j == h - 1 || j == ny - h);
-                    if (!x_face && !y_face) {
-                        return;
-                    }
-                    int gj = (j0 + j - h) % gny;
-                    int gi = (i0 + i - h) % gnx;
-                    if (gj < 0) {
-                        gj += gny;
-                    }
-                    if (gi < 0) {
-                        gi += gnx;
-                    }
-                    if (right(k, j, i) != expected_value(k, gj, gi)) {
-                        ++acc;
-                    }
-                },
-                bad_faces);
-            report("LayoutRight face exchange fills stencil neighbors", bad_faces);
+            const auto wrong_faces = [&](int depth) {
+                fill_right();
+                halo.exchange_face_halos(right_field, depth);
+                int bad_faces = 0;
+                Kokkos::parallel_reduce("check_right_faces",
+                    Kokkos::MDRangePolicy<Kokkos::Rank<3>>({h, 0, 0}, {nz - h, ny, nx}),
+                    KOKKOS_LAMBDA(int k, int j, int i, int& acc) {
+                        const bool physical_j = j >= h && j < ny - h;
+                        const bool physical_i = i >= h && i < nx - h;
+                        const bool x_face =
+                            physical_j && !physical_i && i >= h - depth && i < nx - h + depth;
+                        const bool y_face =
+                            physical_i && !physical_j && j >= h - depth && j < ny - h + depth;
+                        if (!x_face && !y_face) {
+                            return;
+                        }
+                        int gj = (j0 + j - h) % gny;
+                        int gi = (i0 + i - h) % gnx;
+                        if (gj < 0) {
+                            gj += gny;
+                        }
+                        if (gi < 0) {
+                            gi += gnx;
+                        }
+                        if (right(k, j, i) != expected_value(k, gj, gi)) {
+                            ++acc;
+                        }
+                    },
+                    bad_faces);
+                return bad_faces;
+            };
+            report("LayoutRight face exchange fills stencil neighbors", wrong_faces(1));
+            if (h > 1 && gnx > 1 && gny > 1) {
+                report("LayoutRight full-depth face exchange", wrong_faces(h));
+            }
         }
 
         // The outer layer specifically -- this is the one a depth-of-1 fallback
@@ -436,37 +444,45 @@ main(int argc, char* argv[]) {
             halo.exchange_multiple_halos(batch, 1);
             report("2D paired depth-1 exchange fills the inner layer", wrong2d(1, 2));
 
-            fill2d();
-            halo.exchange_face_halos(field2d, second2d, 1);
-            int bad_pair_faces = 0;
-            Kokkos::parallel_reduce("check_pair_faces",
-                Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {ny, nx}),
-                KOKKOS_LAMBDA(int j, int i, int& acc) {
-                    const bool physical_j = j >= h && j < ny - h;
-                    const bool physical_i = i >= h && i < nx - h;
-                    const bool x_face = physical_j && (i == h - 1 || i == nx - h);
-                    const bool y_face = physical_i && (j == h - 1 || j == ny - h);
-                    if (!x_face && !y_face) {
-                        return;
-                    }
-                    int gj = (j0 + j - h) % gny;
-                    int gi = (i0 + i - h) % gnx;
-                    if (gj < 0) {
-                        gj += gny;
-                    }
-                    if (gi < 0) {
-                        gi += gnx;
-                    }
-                    const auto expected = expected_value(0, gj, gi);
-                    if (view2d(j, i) != expected) {
-                        ++acc;
-                    }
-                    if (second_view(j, i) != expected + 10) {
-                        ++acc;
-                    }
-                },
-                bad_pair_faces);
-            report("2D paired face exchange fills stencil neighbors", bad_pair_faces);
+            const auto wrong_faces = [&](int depth) {
+                fill2d();
+                halo.exchange_face_halos(field2d, second2d, depth);
+                int bad_pair_faces = 0;
+                Kokkos::parallel_reduce("check_pair_faces",
+                    Kokkos::MDRangePolicy<Kokkos::Rank<2>>({0, 0}, {ny, nx}),
+                    KOKKOS_LAMBDA(int j, int i, int& acc) {
+                        const bool physical_j = j >= h && j < ny - h;
+                        const bool physical_i = i >= h && i < nx - h;
+                        const bool x_face =
+                            physical_j && !physical_i && i >= h - depth && i < nx - h + depth;
+                        const bool y_face =
+                            physical_i && !physical_j && j >= h - depth && j < ny - h + depth;
+                        if (!x_face && !y_face) {
+                            return;
+                        }
+                        int gj = (j0 + j - h) % gny;
+                        int gi = (i0 + i - h) % gnx;
+                        if (gj < 0) {
+                            gj += gny;
+                        }
+                        if (gi < 0) {
+                            gi += gnx;
+                        }
+                        const auto expected = expected_value(0, gj, gi);
+                        if (view2d(j, i) != expected) {
+                            ++acc;
+                        }
+                        if (second_view(j, i) != expected + 10) {
+                            ++acc;
+                        }
+                    },
+                    bad_pair_faces);
+                return bad_pair_faces;
+            };
+            report("2D paired face exchange fills stencil neighbors", wrong_faces(1));
+            if (h > 1 && gnx > 1 && gny > 1) {
+                report("2D paired full-depth face exchange", wrong_faces(h));
+            }
 
             fill2d();
             halo.exchange_multiple_halos({&field2d, &second2d, &third2d, &fourth2d});
