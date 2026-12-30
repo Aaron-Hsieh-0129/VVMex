@@ -614,7 +614,7 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
     const Real pi = real(std::acos(-1.0));
     HorizontalEllipticSolver::Options options;
     check(options.method == HorizontalEllipticSolver::Method::Jacobi && !options.multigrid &&
-              !options.cuda_graph_multigrid,
+              !options.cuda_graph_multigrid && !options.cuda_graph_pcg,
         "Expected Jacobi without multigrid or graph capture by default");
     options.method = HorizontalEllipticSolver::Method::PCG;
     // A Jacobi-only shift must never enter the PCG operator or preconditioner.
@@ -714,6 +714,37 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
             }
         }
     }
+
+#if defined(ENABLE_NCCL)
+    if (!multigrid) {
+        // A localized source excites enough modes to exercise multiple eight-step
+        // batches. Change both the stopping thresholds and output allocations.
+        Field<2> alternate_z("alternate_z", {ny, nx}), alternate_t("alternate_t", {ny, nx});
+        for (int replay = 0; replay < 3; ++replay) {
+            const Real amplitude = real(replay + 1) * offset;
+            Kokkos::parallel_for("PCGReplayRHS", interior, KOKKOS_LAMBDA(int j, int i) {
+                g(j, i) = si + i - h == replay && sj + j - h == 1 ? amplitude : real(0);
+            });
+            const auto run = [&](Field<2>& u, Field<2>& v, bool graph) {
+                u.set_to_zero();
+                v.set_to_zero();
+                options.cuda_graph_pcg = graph;
+                if (walls) {
+                    solver.solve_bounded_q2_free_slip_at_z_and_t(rhs_z, u, rhs_t, v, options);
+                }
+                else {
+                    solver.solve_at_z_and_t(rhs_z, u, rhs_t, v, options);
+                }
+            };
+            auto& out_z = replay == 1 ? alternate_z : psi;
+            auto& out_t = replay == 1 ? alternate_t : chi;
+            run(exact_z, exact_t, false);
+            run(out_z, out_t, true);
+            compare_graph_test_fields(exact_z, out_z, options.iterations, replay, "PCG Z");
+            compare_graph_test_fields(exact_t, out_t, options.iterations, replay, "PCG T");
+        }
+    }
+#endif
 
     // Multigrid is specific to the paired solve.
     options.multigrid = false;

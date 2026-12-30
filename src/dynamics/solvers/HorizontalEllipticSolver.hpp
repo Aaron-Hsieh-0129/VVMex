@@ -41,6 +41,7 @@ public:
         double relative_tolerance = sizeof(Real) == sizeof(double) ? 1e-8 : 1e-4;
         bool multigrid = false;
         bool cuda_graph_multigrid = false;
+        bool cuda_graph_pcg = false;
     };
 
     HorizontalEllipticSolver(const Core::Grid& grid, Core::HaloExchanger& halo_exchanger);

@@ -2,6 +2,9 @@
 
 #include "dynamics/solvers/HorizontalMultigrid.hpp"
 
+#include "utils/Timer.hpp"
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <sstream>
@@ -12,8 +15,21 @@ namespace {
 
 using Field = Core::Field<2>;
 using Plane = Field::ViewType;
-using Policy = Kokkos::MDRangePolicy<Kokkos::Rank<2>>;
+// Pass the small PCG kernel arguments directly. Staging them through Kokkos'
+// shared CUDA constant buffer adds copies and is unsafe during graph replay.
+using Policy = Kokkos::MDRangePolicy<Kokkos::Rank<2>,
+    Kokkos::Experimental::WorkItemProperty::HintLightWeight_t>;
 using Pair = Kokkos::Array<double, 2>;
+constexpr int diagonal_batch = 8;
+static_assert(diagonal_batch % 2 == 0, "Replayed batches must preserve the norm slots.");
+
+// The direction, product and residual planes belong to the solver. A caller
+// can supply different solution planes and convergence thresholds on each solve.
+struct BatchInputs {
+    Pair target;
+    Kokkos::View<Real**, Kokkos::MemoryUnmanaged> solution[2];
+    bool singular[2];
+};
 
 // One contiguous reduction for both systems. Accumulate in double even when
 // the model fields are single precision.
@@ -75,6 +91,13 @@ accumulate(double* sums, Real r, Real inverse_diagonal) {
 struct HorizontalPcgWorkspace {
     const Core::Grid& grid;
     Core::HaloExchanger& halo;
+#if defined(ENABLE_NCCL)
+    // Own the reduction scratch captured by the graph. Unrelated Kokkos
+    // reductions may grow the default instance's scratch between wind solves.
+    Kokkos::Cuda execution{Kokkos::Cuda().cuda_stream()};
+#else
+    Kokkos::DefaultExecutionSpace execution;
+#endif
     Policy interior;
     Kokkos::View<Row* [2]> rows;
     Plane residual[2], product[2];
@@ -89,36 +112,50 @@ struct HorizontalPcgWorkspace {
     Reduction<1> curvature{"pcg_curvature"};
 
 #if defined(ENABLE_NCCL)
-    // Only the V-cycle uses fixed workspace addresses and a fixed schedule.
-    // The PCG residual checks and changes of RHS remain outside capture.
     cudaGraphExec_t cycle_graph = nullptr;
+    cudaGraphExec_t diagonal_graph = nullptr;
+    Kokkos::View<BatchInputs> batch_inputs;
     bool cycle_warmed = false;
 
     ~HorizontalPcgWorkspace() {
         if (cycle_graph) {
             cudaGraphExecDestroy(cycle_graph);
         }
+        if (diagonal_graph) {
+            cudaGraphExecDestroy(diagonal_graph);
+        }
     }
 
     void
-    apply_cycle() {
-        if (!cycle_warmed) {
-            mg->cycle();
-            cycle_warmed = true;
-            return;
+    set_batch_inputs(const Systems& systems, const Pair& target) {
+        if (!batch_inputs.data()) {
+            batch_inputs = Kokkos::View<BatchInputs>("pcg_batch_inputs");
         }
+        const auto inputs = batch_inputs;
+        Kokkos::parallel_for("HorizontalPCGBatchInputs", 1, KOKKOS_LAMBDA(int) {
+            inputs().target = target;
+            for (int k = 0; k < 2; ++k) {
+                inputs().solution[k] = systems[k].solution;
+                inputs().singular[k] = systems[k].singular;
+            }
+        });
+    }
+
+    template <typename Body>
+    void
+    replay(cudaGraphExec_t& executable, Body body) {
         const auto stream = Kokkos::DefaultExecutionSpace().cuda_stream();
         const auto check = [](cudaError_t status) {
             if (status != cudaSuccess) {
-                throw std::runtime_error(std::string("Multigrid CUDA graph: ") +
+                throw std::runtime_error(std::string("Horizontal PCG CUDA graph: ") +
                                          cudaGetErrorString(status));
             }
         };
-        if (!cycle_graph) {
+        if (!executable) {
             cudaGraph_t graph = nullptr;
             check(cudaStreamBeginCapture(stream, cudaStreamCaptureModeGlobal));
             try {
-                mg->cycle();
+                body();
             }
             catch (...) {
                 cudaStreamEndCapture(stream, &graph);
@@ -128,16 +165,17 @@ struct HorizontalPcgWorkspace {
                 throw;
             }
             check(cudaStreamEndCapture(stream, &graph));
-            const auto status = cudaGraphInstantiate(&cycle_graph, graph, nullptr, nullptr, 0);
+            const auto status = cudaGraphInstantiate(&executable, graph, nullptr, nullptr, 0);
             cudaGraphDestroy(graph);
             check(status);
         }
-        check(cudaGraphLaunch(cycle_graph, stream));
+        check(cudaGraphLaunch(executable, stream));
     }
 #endif
 
     HorizontalPcgWorkspace(const Core::Grid& grid, Core::HaloExchanger& halo, int h, int ny, int nx)
-        : grid(grid), halo(halo), interior({h, h}, {ny - h, nx - h}), rows("pcg_rows", ny) {
+        : grid(grid), halo(halo), interior(execution, {h, h}, {ny - h, nx - h}),
+          rows("pcg_rows", ny) {
         for (int k = 0; k < 2; ++k) {
             residual[k] = Plane("pcg_residual", ny, nx);
             product[k] = Plane("pcg_product", ny, nx);
@@ -313,13 +351,16 @@ struct HorizontalPcgWorkspace {
             }
         });
 #if defined(ENABLE_NCCL)
-        if (mg->use_cuda_graph) {
-            apply_cycle();
+        if (mg->use_cuda_graph && cycle_warmed) {
+            replay(cycle_graph, [&]() { mg->cycle(); });
         }
         else
 #endif
         {
             mg->cycle();
+#if defined(ENABLE_NCCL)
+            cycle_warmed |= mg->use_cuda_graph;
+#endif
         }
         const auto z = mg->u->views();
         Kokkos::parallel_reduce("HorizontalMGNorms",
@@ -347,7 +388,8 @@ struct HorizontalPcgWorkspace {
         bool multigrid,
         const Pair& target,
         Field& pz,
-        Field& pt) {
+        Field& pt,
+        const BatchInputs* batch = nullptr) {
         const auto a = rows;
         const auto current = norms[iteration % 2];
         const auto other = norms[1 - iteration % 2];
@@ -360,36 +402,63 @@ struct HorizontalPcgWorkspace {
             multigrid ? mg->u->views() : HorizontalMultigrid::Views{residual[0], residual[1]};
         const auto pap = curvature;
         const double count = double(grid.get_global_points_x()) * grid.get_global_points_y();
+        const bool local = grid.get_mpi_size() == 1;
+        const int h = grid.get_halo_cells();
+        const int last_i = grid.get_local_total_points_x() - h - 1;
+        const int last_j = grid.get_local_total_points_y() - h - 1;
+        const bool periodic_y = grid.horizontal_specification().topology.q2 ==
+                                    Core::HorizontalEdgeTopology::Periodic || grid.is_singleton_y();
         // Project the preconditioned residual onto the complement of the constant null space.
         Kokkos::parallel_for("HorizontalPCGDirection", interior, KOKKOS_LAMBDA(int j, int i) {
             for (int k = begin; k < end; ++k) {
                 const auto& s = systems[k];
                 const auto* n = current().value[k];
-                if (n[RR] <= target[k] || a(j, k).fixed) {
+                if (n[RR] <= (batch ? batch->target[k] : target[k]) || a(j, k).fixed) {
                     s.direction(j, i) = real(0);
                     continue;
                 }
                 const double z = multigrid ? double(zmg(k, j, i))
                                            : double(s.residual(j, i)) * a(j, k).inverse_diagonal;
-                const double mean = s.singular ? dots().value[k][SumZ] / count : 0;
+                const bool singular = batch ? batch->singular[k] : s.singular;
+                const double mean = singular ? dots().value[k][SumZ] / count : 0;
                 const double history =
                     iteration == 0
                         ? 0
                         : dots().value[k][RZ] / previous().value[k][RZ] * s.direction(j, i);
-                s.direction(j, i) = real(z - mean + history);
+                const Real p = real(z - mean + history);
+                s.direction(j, i) = p;
+                // A five-point product never reads corners or physical wall ghosts.
+                // Each periodic face entry has a unique writer on a single rank.
+                if (local) {
+                    if (i == h) {
+                        s.direction(j, last_i + 1) = p;
+                    }
+                    if (i == last_i) {
+                        s.direction(j, h - 1) = p;
+                    }
+                    if (periodic_y && j == h) {
+                        s.direction(last_j + 1, i) = p;
+                    }
+                    if (periodic_y && j == last_j) {
+                        s.direction(h - 1, i) = p;
+                    }
+                }
             }
         });
-        if (end - begin == 2) {
-            halo.exchange_face_halos(pz, pt, 1);
-        }
-        else {
-            halo.exchange_face_halos(begin == 0 ? pz : pt, 1);
+        if (!local) {
+            if (end - begin == 2) {
+                halo.exchange_face_halos(pz, pt, 1);
+            }
+            else {
+                halo.exchange_face_halos(begin == 0 ? pz : pt, 1);
+            }
         }
         Kokkos::parallel_reduce("HorizontalPCGProduct",
             interior,
             KOKKOS_LAMBDA(int j, int i, Sums<1>& local) {
                 for (int k = begin; k < end; ++k) {
-                    if (current().value[k][RR] <= target[k] || a(j, k).fixed) {
+                    if (current().value[k][RR] <= (batch ? batch->target[k] : target[k]) ||
+                        a(j, k).fixed) {
                         continue;
                     }
                     const auto& s = systems[k];
@@ -405,7 +474,7 @@ struct HorizontalPcgWorkspace {
             KOKKOS_LAMBDA(int j, int i, Sums<NormCount>& local) {
                 for (int k = begin; k < end; ++k) {
                     const auto* n = current().value[k];
-                    if (n[RR] <= target[k] || a(j, k).fixed) {
+                    if (n[RR] <= (batch ? batch->target[k] : target[k]) || a(j, k).fixed) {
                         continue;
                     }
                     const double denominator = pap().value[k][0];
@@ -415,7 +484,8 @@ struct HorizontalPcgWorkspace {
                     }
                     const auto& s = systems[k];
                     const double alpha = dots().value[k][RZ] / denominator;
-                    s.solution(j, i) += real(alpha * s.direction(j, i));
+                    Real& solution = batch ? batch->solution[k](j, i) : s.solution(j, i);
+                    solution += real(alpha * s.direction(j, i));
                     const Real r = real(s.residual(j, i) - alpha * s.product(j, i));
                     s.residual(j, i) = r;
                     accumulate(local.value[k], r, a(j, k).inverse_diagonal);
@@ -433,6 +503,7 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
     Field* t,
     const Options& options,
     bool free_slip) {
+    Utils::Timer timer("horizontal_pcg");
     using Core::Geometry::GeometryKind;
     const auto kind = grid_.geometry().kind();
     if (kind != GeometryKind::Cartesian && kind != GeometryKind::RegularLatLon) {
@@ -563,21 +634,36 @@ HorizontalEllipticSolver::solve_pcg(const Field* rhs_z,
 
         // A V-cycle is much more expensive than a diagonal step. Poll after
         // each cycle to avoid launching extra cycles once both fields converge.
-        for (int step = 0; iterations < options.iterations; ++step) {
-            work.step(systems,
-                begin,
-                end,
-                step,
-                options.multigrid,
-                target,
-                scratch_at_z_,
-                scratch_at_t_);
-            ++iterations;
-            if (!options.multigrid && (step + 1) % 8 != 0 && iterations < options.iterations) {
-                continue;
+        const int interval = options.multigrid ? 1 : diagonal_batch;
+        for (int step = 0; iterations < options.iterations;) {
+            const int count = std::min(interval, options.iterations - iterations);
+#if defined(ENABLE_NCCL)
+            // Run the first batch normally to initialize Kokkos reduction scratch
+            // and start with zero history. Capture only full, even batches.
+            if (options.cuda_graph_pcg && !options.multigrid && z && t && step > 0 &&
+                count == diagonal_batch) {
+                if (step == diagonal_batch) {
+                    work.set_batch_inputs(systems, target);
+                }
+                work.replay(work.diagonal_graph, [&]() {
+                    for (int i = 0; i < diagonal_batch; ++i) {
+                        work.step(systems, begin, end, step + i, false, target,
+                            scratch_at_z_, scratch_at_t_, work.batch_inputs.data());
+                    }
+                });
             }
+            else
+#endif
+            {
+                for (int i = 0; i < count; ++i) {
+                    work.step(systems, begin, end, step + i, options.multigrid, target,
+                        scratch_at_z_, scratch_at_t_);
+                }
+            }
+            iterations += count;
+            step += count;
             Sums<NormCount> estimate;
-            Kokkos::deep_copy(estimate, work.norms[(step + 1) % 2]);
+            Kokkos::deep_copy(estimate, work.norms[step % 2]);
             bool done = true;
             for (int k = begin; k < end; ++k) {
                 const double squared = estimate.value[k][RR];

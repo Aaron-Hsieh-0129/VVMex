@@ -99,6 +99,8 @@ WindSolver::WindSolver(const Core::Grid& grid,
         options.multigrid = preconditioner == "multigrid";
         options.cuda_graph_multigrid = options.multigrid &&
             config.get_value<bool>("optimization.cuda_graph_multigrid", false);
+        options.cuda_graph_pcg = !options.multigrid &&
+            config.get_value<bool>("optimization.cuda_graph_pcg", false);
         options.iterations = config.get_value<int>("dynamics.solver.pcg_max_iterations", 4096);
         options.relative_tolerance =
             config.get_value<double>("dynamics.solver.pcg_relative_tolerance",
