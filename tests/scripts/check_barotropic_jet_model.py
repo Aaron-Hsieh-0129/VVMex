@@ -35,6 +35,7 @@ parser.add_argument("executable", type=Path)
 parser.add_argument("work", type=Path)
 parser.add_argument("--wrapper", default="")
 parser.add_argument("--launcher", default="mpiexec")
+parser.add_argument("--pcg", action="store_true")
 args = parser.parse_args()
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 args.work.mkdir(parents=True, exist_ok=True)
@@ -43,6 +44,8 @@ base = json.loads((ROOT / "tests/configs/barotropic_jet_case1.json").read_text()
 base["grid"]["horizontal"].update(nx=80, ny=20)
 base["simulation"].update(total_time_s=3600, output_interval_s=3600)
 base["dynamics"]["solver"]["WRXMU"] = 2 / (2*np.pi/80)**2
+if args.pcg:
+    base["dynamics"]["solver"].update(horizontal_method="pcg", pcg_preconditioner="diagonal")
 
 
 def run(name, config, rejection=None):
@@ -62,6 +65,8 @@ def run(name, config, rejection=None):
         return
     if result.returncode:
         raise AssertionError(f"{name}: model failed; see {directory / 'run.log'}")
+    if args.pcg and "horizontal_pcg" not in result.stdout:
+        raise AssertionError(f"{name} did not report a PCG solve in {directory}")
     outputs = sorted((directory / "output").glob("barotropic_jet_*.h5"))
     if len(outputs) != 2:
         raise AssertionError("Expected initial and final output")

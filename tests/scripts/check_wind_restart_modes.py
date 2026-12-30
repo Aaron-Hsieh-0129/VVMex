@@ -20,6 +20,7 @@ parser.add_argument("executable", type=Path)
 parser.add_argument("work", type=Path)
 parser.add_argument("--wrapper", default="")
 parser.add_argument("--launcher", default="mpiexec")
+parser.add_argument("--pcg", action="store_true")
 args = parser.parse_args()
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 args.work.mkdir(parents=True, exist_ok=True)
@@ -42,8 +43,17 @@ def config_for(geometry, engine):
         config["simulation"].update(total_time_s=120, output_interval_s=10)
         config["output"]["fields_to_output"] = list(physical)
     else:
+        # The advection-only fixture bypasses wind recovery. Use a warm bubble
+        # to exercise the Cartesian PCG history across the checkpoint.
         config = json.loads((ROOT / "tests/configs/bp5_restart_source.json").read_text())
+        if args.pcg:
+            bubble = json.loads((ROOT / "tests/configs/2dbubble.json").read_text())
+            bubble["output"] = config["output"]
+            config = bubble
+            config["simulation"]["output_interval_s"] = 1
         config["simulation"]["total_time_s"] = 10
+    if args.pcg:
+        config["dynamics"]["solver"].update(horizontal_method="pcg", pcg_preconditioner="diagonal")
     config["output"]["engine"] = engine
     config["output"]["output_initial_step"] = True
     if engine == "BP5":
@@ -67,6 +77,8 @@ def run(case, config):
                             stderr=subprocess.STDOUT, text=True, timeout=180)
     (directory / "run.log").write_text(result.stdout)
     assert result.returncode == 0, f"{case} failed; see {directory / 'run.log'}"
+    if args.pcg and "horizontal_pcg" not in result.stdout:
+        raise AssertionError(f"{case} did not report a PCG solve in {directory}")
     return output
 
 

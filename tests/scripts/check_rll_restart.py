@@ -20,6 +20,7 @@ parser.add_argument("work", type=Path)
 parser.add_argument("--wrapper", default="")
 parser.add_argument("--launcher", default="mpiexec")
 parser.add_argument("--ranks", type=int, default=2)
+parser.add_argument("--pcg", action="store_true")
 args = parser.parse_args()
 resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
 args.work.mkdir(parents=True, exist_ok=True)
@@ -34,6 +35,8 @@ base["initial_conditions"]["rll_mountain"].update(
     height_m=2000.0, half_width_m=1200000.0, center_longitude_deg=45.0,
     center_latitude_deg=30.0, zonal_flow=True, u0_m_s=20.0)
 base["dynamics"]["solver"]["WRXMU"] = 2 / (2 * np.pi / 80) ** 2
+if args.pcg:
+    base["dynamics"]["solver"].update(horizontal_method="pcg", pcg_preconditioner="diagonal")
 base["constants"]["OMEGA"] = 7.292e-5
 for name in ("xi", "eta", "zeta"):
     base["dynamics"]["prognostic_variables"][name]["tendency_terms"]["coriolis"] = {
@@ -57,6 +60,8 @@ def run(name, config):
                             stderr=subprocess.STDOUT, text=True, timeout=180)
     (directory / "run.log").write_text(result.stdout)
     assert result.returncode == 0, f"{name} failed; see {directory / 'run.log'}"
+    if args.pcg and "horizontal_pcg" not in result.stdout:
+        raise AssertionError(f"{name} did not report a PCG solve in {directory}")
     return directory / "output" / "mountain.bp"
 
 

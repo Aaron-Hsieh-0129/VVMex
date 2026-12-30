@@ -60,6 +60,7 @@ def main():
     parser.add_argument("--wrapper", default="")
     parser.add_argument("--launcher", default="mpiexec")
     parser.add_argument("--ranks", type=int, default=1)
+    parser.add_argument("--pcg", action="store_true")
     args = parser.parse_args()
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     args.work.mkdir(parents=True, exist_ok=True)
@@ -69,6 +70,8 @@ def main():
     base["grid"]["vertical"]["nz"] = 12
     base["simulation"].update(dt_s=10, total_time_s=120, output_interval_s=60)
     base["dynamics"]["solver"]["WRXMU"] = 2/(2*np.pi/80)**2
+    if args.pcg:
+        base["dynamics"]["solver"].update(horizontal_method="pcg", pcg_preconditioner="diagonal")
     base["initial_conditions"]["rll_mountain"]["half_width_m"] = 1000000.
     base["initial_conditions"]["barotropic_jet"]["perturbation_scale"] = 0.
 
@@ -86,6 +89,8 @@ def main():
             assert result.returncode != 0 and rejection in result.stdout, f"{name}: missing rejection, see {directory}"
             return
         assert result.returncode == 0, f"{name}: failed, see {directory}"
+        if args.pcg and "horizontal_pcg" not in result.stdout:
+            raise AssertionError(f"{name} did not report a PCG solve in {directory}")
         snapshots = [read(p) for p in sorted((directory/"output").glob("mountain_*.h5"))]
         snapshots = [d for d in snapshots if "w" in d]
         assert len(snapshots) == 3, f"{name}: incomplete output"

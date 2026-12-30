@@ -97,10 +97,12 @@ WindSolver::WindSolver(const Core::Grid& grid,
                 "dynamics.solver.pcg_preconditioner must be diagonal or multigrid.");
         }
         options.multigrid = preconditioner == "multigrid";
+#if defined(ENABLE_NCCL)
+        // Only fixed batches are captured. The host still checks both true residuals.
+        options.cuda_graph_pcg = !options.multigrid;
         options.cuda_graph_multigrid = options.multigrid &&
-            config.get_value<bool>("optimization.cuda_graph_multigrid", false);
-        options.cuda_graph_pcg = !options.multigrid &&
-            config.get_value<bool>("optimization.cuda_graph_pcg", false);
+            config.get_value<bool>("optimization.cuda_graph_multigrid", true);
+#endif
         options.iterations = config.get_value<int>("dynamics.solver.pcg_max_iterations", 4096);
         options.relative_tolerance =
             config.get_value<double>("dynamics.solver.pcg_relative_tolerance",

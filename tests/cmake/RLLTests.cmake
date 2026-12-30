@@ -6,6 +6,12 @@ if(VVM_TEST_RLL)
     vvm_add_model_test(test_rll_mountain_shared_model
         SCRIPT check_rll_mountain.py OUTPUT rll_mountain_tests
         TIMEOUT 600 LABELS rll)
+    vvm_add_model_test(test_barotropic_jet_pcg
+        SCRIPT check_barotropic_jet_model.py OUTPUT barotropic_jet_pcg
+        TIMEOUT 300 LABELS rll pcg ARGS --pcg)
+    vvm_add_model_test(test_rll_mountain_pcg
+        SCRIPT check_rll_mountain.py OUTPUT rll_mountain_pcg
+        TIMEOUT 600 LABELS rll pcg ARGS --pcg)
     if(VVM_TEST_BP5)
         vvm_add_model_test(test_rll_bp5_history
             SCRIPT check_rll_bp5.py OUTPUT rll_bp5_tests
@@ -14,6 +20,13 @@ if(VVM_TEST_RLL)
             SCRIPT check_rll_restart.py OUTPUT rll_bp5_restart_tests
             TIMEOUT 600 LABELS rll bp5 restart)
         _vvm_set_test_resources(test_rll_bp5_restart 2)
+        vvm_add_model_test(test_rll_bp5_restart_pcg
+            SCRIPT check_rll_restart.py OUTPUT rll_bp5_restart_pcg
+            TIMEOUT 600 LABELS rll bp5 restart pcg ARGS --pcg)
+        _vvm_set_test_resources(test_rll_bp5_restart_pcg 2)
+        vvm_add_model_test(test_wind_restart_modes_pcg
+            SCRIPT check_wind_restart_modes.py OUTPUT wind_restart_modes_pcg
+            TIMEOUT 600 LABELS rll bp5 restart pcg ARGS --pcg)
         vvm_add_model_test(test_wind_restart_modes
             SCRIPT check_wind_restart_modes.py OUTPUT wind_restart_modes_tests
             TIMEOUT 600 LABELS rll bp5 restart)
