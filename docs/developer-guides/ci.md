@@ -19,18 +19,17 @@ So CI is split by what a job needs:
 | Workflow | Runner | Trigger | Cost |
 |---|---|---|---|
 | `checks.yml` | GitHub-hosted | every push and PR, forks included | ~1 min |
-| `cpu-tests.yml` | self-hosted | every push and PR, or manual; admins automatic, other contributors need approval | ~11 min |
-| `gpu-tests.yml` | self-hosted | every push and PR, or manual; admins automatic, other contributors need approval | ~14 min |
+| `cpu-tests.yml` | self-hosted | code push, PR or manual run with owner approval | ~11 min |
+| `gpu-tests.yml` | self-hosted | code push, PR or manual run with owner approval | ~14 min |
 | `nightly.yml` | self-hosted | 19:00 UTC daily, or manual | ~10 min GPU, ~1.5 h CPU |
 | `docs.yml` | GitHub-hosted | push to `main` touching `docs/` | ~1 min |
 
-`checks.yml` runs without a self-hosted runner. CPU and GPU workflow jobs run
-automatically for repository administrators. Other contributors, including
-non-admin repository members, require approval.
+GitHub evaluates each CPU and GPU job's `if` condition before assigning a runner.
+Enabled jobs go directly to the `ci-self-hosted` environment for owner review,
+even when GitHub-hosted runners are busy. The separate `checks.yml` and
+`docs.yml` workflows use GitHub-hosted runners.
 
-Each CPU/GPU build-and-test job has a **30-minute timeout**. GitHub cancels the
-job if it exceeds that limit. The hosted permission check has a separate
-5-minute timeout.
+Each CPU/GPU build-and-test job has a **30-minute timeout**.
 
 ## What each job checks
 
@@ -297,10 +296,8 @@ Under **Settings → Environments**, configure **ci-self-hosted** with:
 Protect the legacy **ci-self-hosted-admin** environment with the same rules;
 there must be no unprotected administrator shortcut left for older workflows.
 Both CPU/GPU workflows now use the fixed `ci-self-hosted` environment for every
-run, including owner-authored PRs and administrator reruns. The hosted
-`ci-approval.yml` policy only checks whether a backend is enabled. It cannot
-approve a model job. GitHub holds the job before allocating a self-hosted runner
-or checking out code until the required reviewer approves it.
+run, including owner-authored PRs and administrator reruns. GitHub waits for
+the required reviewer before assigning a runner or checking out code.
 See [Approving CPU and GPU tests](#approving-cpu-and-gpu-tests).
 
 The README carries a badge for `checks.yml` only. Add one for the CPU gate once
@@ -417,8 +414,9 @@ reruns and manual CPU/GPU dispatches follow the same rule; none start
 self-hosted work automatically. Dependabot PRs remain skipped unless testing
 is requested with **Run workflow**.
 
-Fork PR workflows cannot read repository configuration variables, so the hosted
-policy allows them to request review when the backend switch is unavailable.
+When a fork PR lacks access to the backend variable, the job can still request
+review. Set the variable to `false` to explicitly disable a backend where the
+variable is available.
 Ordinary branch pushes, same-repository PRs and manual runs still require
 `VVMEX_RUNNER` or `VVMEX_GPU_RUNNER` to be `true`. Disabled backends skip.
 `nightly.yml` remains separate: scheduled runs test the trusted default branch,
