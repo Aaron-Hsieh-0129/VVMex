@@ -328,6 +328,29 @@ set_tests_properties(test_horizontal_elliptic_solver_cartesian_walls
     PROPERTIES LABELS "unit;pcg" TIMEOUT 300)
 _vvm_set_test_resources(test_horizontal_elliptic_solver_cartesian_walls 1)
 
+if(ENABLE_NCCL AND VVM_USE_DOUBLE_PRECISION)
+    # At 65,536 local cells replay runs separate field and reduction kernels.
+    # The existing bitwise checks compare them against the fused solve.
+    function(add_large_pcg_test geometry config nx ny)
+        set(name "test_horizontal_elliptic_solver_large_${geometry}_pcg")
+        set(path "${CMAKE_BINARY_DIR}/test_configs/${name}.json")
+        file(READ "${TEST_DIR}/configs/${config}.json" grid)
+        string(JSON grid SET "${grid}" grid horizontal nx ${nx})
+        string(JSON grid SET "${grid}" grid horizontal ny ${ny})
+        file(WRITE "${path}" "${grid}")
+        add_test(NAME ${name}
+            COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} 1
+                    ${VVM_MPI_BIND_ARGS} ${MPIEXEC_PREFLAGS}
+                    ${GPU_WRAP} $<TARGET_FILE:test_horizontal_elliptic_solver>
+                    "${path}" ${MPIEXEC_POSTFLAGS}
+            WORKING_DIRECTORY "${VVM_TEST_WORKDIR}")
+        set_tests_properties(${name} PROPERTIES LABELS "unit;pcg" TIMEOUT 300)
+        _vvm_set_test_resources(${name} 1)
+    endfunction()
+    add_large_pcg_test(cartesian grid_structured_cartesian 256 256)
+    add_large_pcg_test(rll horizontal_elliptic_regular_latlon 512 128)
+endif()
+
 add_test(
     NAME test_horizontal_elliptic_solver_rll
     COMMAND

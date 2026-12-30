@@ -1053,8 +1053,9 @@ if the residual is still decreasing. A tolerance below the precision of the
 computed stencil can prevent convergence.
 
 In NCCL builds, paired diagonal PCG automatically replays complete batches
-of eight iterations with CUDA Graphs after the first batch. The final partial
-batch, convergence checks and true residual evaluation stay outside capture.
+of eight iterations with CUDA Graphs after one warmup batch per solver. The final
+partial batch, convergence checks and true residual evaluation stay outside
+capture.
 
 The following entries in `dynamics.solver` enable one geometric multigrid
 V-cycle per PCG iteration for the paired streamfunction and velocity

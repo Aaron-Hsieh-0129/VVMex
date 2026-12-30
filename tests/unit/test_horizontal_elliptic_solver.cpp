@@ -719,6 +719,9 @@ test_pcg(const Grid& grid, HaloExchanger& halo, HorizontalEllipticSolver& solver
     if (!multigrid) {
         // A localized source excites enough modes to exercise multiple eight-step
         // batches. Change both the stopping thresholds and output allocations.
+        // The localized source on larger grids needs more Krylov steps than
+        // the smooth manufactured solution. Keep the same residual tolerance.
+        options.iterations = std::max(options.iterations, 4 * std::max(gx, gy));
         Field<2> alternate_z("alternate_z", {ny, nx}), alternate_t("alternate_t", {ny, nx});
         for (int replay = 0; replay < 3; ++replay) {
             const Real amplitude = real(replay + 1) * offset;
