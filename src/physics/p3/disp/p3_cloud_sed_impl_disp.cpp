@@ -30,6 +30,7 @@ void Functions<Real,DefaultDevice>
     const uview_2d<Spack>& lamc,
     const uview_2d<Spack>& qc_tend,
     const uview_2d<Spack>& nc_tend,
+    const uview_2d<Spack>& precip_liq_flux,
     const uview_1d<Scalar>& precip_liq_surf,
     const uview_1d<bool>& nucleationPossible,
     const uview_1d<bool>& hydrometeorsPresent)
@@ -55,8 +56,7 @@ void Functions<Real,DefaultDevice>
       ekat::subview(acn, i), ekat::subview(inv_dz, i), dnu, team, workspace,
       nk, ktop, kbot, kdir, dt, inv_dt, do_predict_nc,
       ekat::subview(qc, i), ekat::subview(nc, i), ekat::subview(nc_incld, i), ekat::subview(mu_c, i), ekat::subview(lamc, i), ekat::subview(qc_tend, i),
-      ekat::subview(nc_tend, i),
-      precip_liq_surf(i));
+      ekat::subview(nc_tend, i), ekat::subview(precip_liq_flux, i), precip_liq_surf(i));
   });
 
 }

@@ -109,6 +109,41 @@ def main():
                     np.testing.assert_array_equal(a["Step0"][name][()], b["Step0"][name][()],
                                                   err_msg=f"{right} {name}")
 
+    # In a resting column, cloud settling through the lowest air face must
+    # appear in surface precipitation, including above elevated terrain.
+    base = config
+    config = deepcopy(base)
+    del config["physics"]["turbulence"]
+    config["output"]["fields_to_output"] = (
+        "th qv qc qr qi pbar pibar precip_liq_surf_flux precip_liq_surf_mass".split()
+    )
+    cloud = work / "surface_cloud.nc"
+    write_input(cloud)
+    for k in (0, 1):
+        config["physics"]["p3"]["do_predict_nc"] = k == 0
+        with netcdf_file(cloud, "a") as source:
+            v = source.variables
+            v["topo"][:] = config["grid"]["horizontal"]["n_halo_cells"] + k - 1 if k else 0
+            for name in ("u", "v", "w", "qc", "qi", "nc", "ni"):
+                v[name][:] = 0.
+            v["th"][:] = 288. + 3 * np.arange(NZ)[:, None, None]
+            v["qv"][:] = .003 * np.exp(-np.arange(NZ)[:, None, None] / 2)
+            v["qv"][k] = .012
+            v["qc"][k] = .001
+            v["nc"][k] = 1.e8
+        initial, final = run(f"surface_cloud_{k}", [], 1, typed_file=cloud)
+        with h5py.File(initial) as a, h5py.File(final) as b:
+            x, y = a["Step0"], b["Step0"]
+            rho = (x["pbar"][:].reshape(NZ, 1, 1) /
+                   (287.04 * x["pibar"][:].reshape(NZ, 1, 1) * x["th"][:]))
+            loss = sum(x[name][k:] - y[name][k:] for name in ("qv", "qc", "qr", "qi"))
+            dz = config["grid"]["vertical"]["dz1"]
+            flux = np.sum(rho[k:] * loss, axis=0) * dz / config["simulation"]["dt_s"]
+            assert np.all(flux > 0.)
+            for name in ("precip_liq_surf_flux", "precip_liq_surf_mass"):
+                np.testing.assert_allclose(y[name][:], flux, rtol=1.e-6, atol=1.e-12)
+    config = base
+
     for supplied in ([], ["nc"], ["ni"]):
         files = run("cold" + "".join(supplied), supplied, 0)
         if not supplied:

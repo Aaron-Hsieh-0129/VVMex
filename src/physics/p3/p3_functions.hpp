@@ -534,7 +534,8 @@ template <typename ScalarT, typename DeviceT> struct Functions {
       const Int &ktop, const Int &kbot, const Int &kdir, const Scalar &dt, const Scalar &inv_dt,
       const bool &do_predict_nc, const uview_1d<Spack> &qc, const uview_1d<Spack> &nc,
       const uview_1d<Spack> &nc_incld, const uview_1d<Spack> &mu_c, const uview_1d<Spack> &lamc,
-      const uview_1d<Spack> &qc_tend, const uview_1d<Spack> &nc_tend, Scalar &precip_liq_surf);
+      const uview_1d<Spack> &qc_tend, const uview_1d<Spack> &nc_tend,
+      const uview_1d<Spack> &precip_liq_flux, Scalar &precip_liq_surf);
 
 #ifdef SCREAM_P3_SMALL_KERNELS
   static void cloud_sedimentation_disp(
@@ -546,7 +547,8 @@ template <typename ScalarT, typename DeviceT> struct Functions {
       const Scalar &inv_dt, const bool &do_predict_nc, const uview_2d<Spack> &qc,
       const uview_2d<Spack> &nc, const uview_2d<Spack> &nc_incld, const uview_2d<Spack> &mu_c,
       const uview_2d<Spack> &lamc, const uview_2d<Spack> &qc_tend, const uview_2d<Spack> &nc_tend,
-      const uview_1d<Scalar> &precip_liq_surf, const uview_1d<bool> &is_nucleat_possible,
+      const uview_2d<Spack> &precip_liq_flux, const uview_1d<Scalar> &precip_liq_surf,
+      const uview_1d<bool> &is_nucleat_possible,
       const uview_1d<bool> &is_hydromet_present);
 #endif
 

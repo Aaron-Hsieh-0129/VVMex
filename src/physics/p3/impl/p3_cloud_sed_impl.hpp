@@ -32,6 +32,7 @@ void Functions<S,D>
     const uview_1d<Spack>& lamc,
     const uview_1d<Spack>& qc_tend,
     const uview_1d<Spack>& nc_tend,
+    const uview_1d<Spack>& precip_liq_flux,
     Scalar& precip_liq_surf)
 {
   // Get temporary workspaces needed for the cloud-sed calculation
@@ -112,6 +113,7 @@ void Functions<S,D>
       }, Kokkos::Max<Scalar>(Co_max));
       team.team_barrier();
 
+      const Scalar dt_before = dt_left;
       if (do_predict_nc) {
         generalized_sedimentation<2>(rho, inv_rho, inv_dz, team, nk, k_qxtop, k_qxbot, kbot, kdir, Co_max, dt_left, prt_accum, fluxes_ptr, vs_ptr, qnr_ptr);
       }
@@ -119,13 +121,20 @@ void Functions<S,D>
         generalized_sedimentation<1>(rho, inv_rho, inv_dz, team, nk, k_qxtop, k_qxbot, kbot, kdir, Co_max, dt_left, prt_accum, flux_ptr, v_ptr, qr_ptr);
       }
 
-      //Update _incld values with end-of-step cell-ave values
-      //No prob w/ div by cld_frac_l because set to min of 1e-4 in interface.
+      // VVM samples the lower face of the first air layer, also over terrain.
+      // Accumulate cloud droplets here and add rain to the same flux next.
+      const Scalar substep_weight = (dt_before - dt_left) * inv_dt;
       Kokkos::parallel_for(
         Kokkos::TeamVectorRange(team, qc.extent(0)), [&] (int pk) {
-	  qc_incld(pk)=qc(pk)/cld_frac_l(pk);
-	  nc_incld(pk)=nc(pk)/cld_frac_l(pk);
-	});
+          qc_incld(pk) = qc(pk) / cld_frac_l(pk);
+          nc_incld(pk) = nc(pk) / cld_frac_l(pk);
+          if (pk >= kmin && pk <= kmax) {
+            const auto levels = ekat::range<IntSmallPack>(pk*Spack::n);
+            const auto active = levels >= kmin_scalar && levels <= kmax_scalar;
+            precip_liq_flux(pk).set(active, precip_liq_flux(pk) + flux_qx(pk) * substep_weight);
+          }
+        });
+      team.team_barrier();
 
     } //end CFL substep loop
 
